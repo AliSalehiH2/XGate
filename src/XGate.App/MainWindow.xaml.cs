@@ -329,21 +329,21 @@ public partial class MainWindow : Window
         if (compact)
         {
             if (WindowState == WindowState.Maximized) WindowState = WindowState.Normal;
-            MinWidth = 390;
-            MinHeight = 600;
-            Width = 420;
-            Height = 670;
+            MinWidth = 320;
+            MinHeight = 480;
+            Width = 340;
+            Height = 515;
 
             SidebarCol.Width = new GridLength(0);
             SidebarPanel.Visibility = Visibility.Collapsed;
             HeaderSubtitleBadge.Visibility = Visibility.Collapsed;
-            HeaderStatusPill.MaxWidth = 148;
+            HeaderStatusPill.Visibility = Visibility.Collapsed;
             MaximizeBtn.Visibility = Visibility.Collapsed;
             ViewModeBtn.Content = "Full";
             ViewModeBtn.ToolTip = "Expand to Full Dashboard view";
 
-            ContentStageGrid.Margin = new Thickness(12, 10, 12, 10);
-            HomeTopGrid.Margin = new Thickness(0, 0, 0, 8);
+            ContentStageGrid.Margin = new Thickness(9, 8, 9, 8);
+            HomeTopGrid.Margin = new Thickness(0, 0, 0, 6);
             HomeOrbCol.Width = new GridLength(1, GridUnitType.Star);
             HomeServersCol.Width = new GridLength(0);
             HomeOrbRow.Height = GridLength.Auto;
@@ -352,26 +352,32 @@ public partial class MainWindow : Window
             System.Windows.Controls.Grid.SetRow(HeroOrbCard, 0);
             System.Windows.Controls.Grid.SetColumn(HeroOrbCard, 0);
             System.Windows.Controls.Grid.SetColumnSpan(HeroOrbCard, 2);
-            HeroOrbCard.Margin = new Thickness(0, 0, 0, 8);
-            HeroOrbCard.Padding = new Thickness(12, 6, 12, 8);
-            OrbViewbox.Width = 178;
-            OrbViewbox.Height = 178;
-            HeroTitleText.FontSize = 18;
-            HeroTitleText.Margin = new Thickness(0, -10, 0, 2);
-            HeroSubtitleText.FontSize = 10.5;
-            HeroSubtitleText.MaxWidth = 340;
+            HeroOrbCard.Margin = new Thickness(0, 0, 0, 6);
+            HeroOrbCard.Padding = new Thickness(8, 2, 8, 6);
+            OrbViewbox.Width = 134;
+            OrbViewbox.Height = 134;
+            HeroTitleText.FontSize = 15.5;
+            HeroTitleText.Margin = new Thickness(0, -6, 0, 1);
+            HeroSubtitleText.FontSize = 9.5;
+            HeroSubtitleText.MaxWidth = 290;
 
             System.Windows.Controls.Grid.SetRow(ServersCard, 1);
             System.Windows.Controls.Grid.SetColumn(ServersCard, 0);
             System.Windows.Controls.Grid.SetColumnSpan(ServersCard, 2);
-            ServersCard.Padding = new Thickness(11, 9, 11, 9);
+            ServersCard.Padding = new Thickness(9, 7, 9, 6);
+            SubHeaderGrid.Visibility = Visibility.Collapsed;
+            SubInputGrid.Visibility = Visibility.Collapsed;
+            ServersSectionLabel.Text = "SERVERS";
+            CompactSyncBtn.Visibility = Visibility.Visible;
+            TestAllBtn.Content = "Ping";
+            AutoBestBtn.Content = "Auto";
 
             HomeBottomRow.Height = GridLength.Auto;
             SparklineCol.Width = new GridLength(0);
             SparklineCard.Visibility = Visibility.Collapsed;
             System.Windows.Controls.Grid.SetColumn(RoutingCard, 0);
             System.Windows.Controls.Grid.SetColumnSpan(RoutingCard, 2);
-            RoutingCard.Padding = new Thickness(11, 8, 11, 8);
+            RoutingCard.Padding = new Thickness(9, 6, 9, 6);
             RoutingHeaderLabel.Visibility = Visibility.Collapsed;
             FullRouteDetailsPanel.Visibility = Visibility.Collapsed;
             CompactFooterPanel.Visibility = Visibility.Visible;
@@ -391,6 +397,7 @@ public partial class MainWindow : Window
             SidebarCol.Width = new GridLength(206);
             SidebarPanel.Visibility = Visibility.Visible;
             HeaderSubtitleBadge.Visibility = Visibility.Visible;
+            HeaderStatusPill.Visibility = Visibility.Visible;
             HeaderStatusPill.MaxWidth = 460;
             MaximizeBtn.Visibility = Visibility.Visible;
             ViewModeBtn.Content = "Compact";
@@ -419,6 +426,12 @@ public partial class MainWindow : Window
             System.Windows.Controls.Grid.SetColumn(ServersCard, 1);
             System.Windows.Controls.Grid.SetColumnSpan(ServersCard, 1);
             ServersCard.Padding = new Thickness(16);
+            SubHeaderGrid.Visibility = Visibility.Visible;
+            SubInputGrid.Visibility = Visibility.Visible;
+            ServersSectionLabel.Text = "SERVERS (1-TAP CONNECT)";
+            CompactSyncBtn.Visibility = Visibility.Collapsed;
+            TestAllBtn.Content = "Test Pings";
+            AutoBestBtn.Content = "Auto-Best";
 
             HomeBottomRow.Height = new GridLength(195);
             SparklineCol.Width = new GridLength(1.55, GridUnitType.Star);

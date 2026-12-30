@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         Title="XGate"
-        Width="420" Height="670" MinWidth="390" MinHeight="600"
+        Width="340" Height="515" MinWidth="320" MinHeight="480"
         WindowStartupLocation="CenterScreen"
         WindowStyle="None"
         ResizeMode="CanResizeWithGrip"
@@ -445,12 +445,12 @@
                                     <RowDefinition Height="*"/>
                                 </Grid.RowDefinitions>
 
-                                <Grid Grid.Row="0" Margin="0,0,0,6">
+                                <Grid x:Name="SubHeaderGrid" Grid.Row="0" Margin="0,0,0,6">
                                     <TextBlock Text="SUBSCRIPTION LINK" Style="{StaticResource SectionLabel}" VerticalAlignment="Center"/>
                                     <TextBlock x:Name="SubUsageText" Text="Not synced" FontFamily="{StaticResource FontMono}" FontSize="10.5" Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Right"/>
                                 </Grid>
 
-                                <Grid Grid.Row="1" Margin="0,0,0,12">
+                                <Grid x:Name="SubInputGrid" Grid.Row="1" Margin="0,0,0,12">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
@@ -459,11 +459,12 @@
                                     <Button x:Name="SyncSubBtn" Grid.Column="1" Content="Sync" Style="{StaticResource PrimaryBtn}" Padding="14,8" Click="SyncSubBtn_Click"/>
                                 </Grid>
 
-                                <Grid Grid.Row="2" Margin="0,0,0,8">
-                                    <TextBlock Text="SERVERS (1-TAP CONNECT)" Style="{StaticResource SectionLabel}" VerticalAlignment="Center"/>
+                                <Grid Grid.Row="2" Margin="0,0,0,6">
+                                    <TextBlock x:Name="ServersSectionLabel" Text="SERVERS (1-TAP CONNECT)" Style="{StaticResource SectionLabel}" VerticalAlignment="Center"/>
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                        <Button x:Name="TestAllBtn" Content="Test Pings" Style="{StaticResource GhostBtn}" Padding="9,4" FontSize="11" Margin="0,0,6,0" Click="TestAllBtn_Click"/>
-                                        <Button x:Name="AutoBestBtn" Content="Auto-Best" Style="{StaticResource GhostBtn}" Padding="9,4" FontSize="11" Click="AutoBestBtn_Click"/>
+                                        <Button x:Name="CompactSyncBtn" Content="Sync" Style="{StaticResource GhostBtn}" Padding="7,3" FontSize="10" Margin="0,0,4,0" Visibility="Collapsed" Click="SyncSubBtn_Click"/>
+                                        <Button x:Name="TestAllBtn" Content="Test Pings" Style="{StaticResource GhostBtn}" Padding="8,3.5" FontSize="10.5" Margin="0,0,4,0" Click="TestAllBtn_Click"/>
+                                        <Button x:Name="AutoBestBtn" Content="Auto-Best" Style="{StaticResource GhostBtn}" Padding="8,3.5" FontSize="10.5" Click="AutoBestBtn_Click"/>
                                     </StackPanel>
                                 </Grid>
 

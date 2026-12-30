@@ -45,11 +45,16 @@ public sealed record ProtectionLockState(
     bool Ipv6BlockActive,
     bool StrictRulesActive,
     bool HasPendingNetworkBackup,
-    string? WfpQueryError = null)
+    bool FirewallQuerySucceeded = true,
+    string? WfpQueryError = null,
+    string? FirewallQueryError = null)
 {
-    public bool KillSwitchActive => WfpStatus == WfpLockStatus.Active || LegacyKillSwitchActive;
+    public bool KillSwitchProtected => WfpStatus == WfpLockStatus.Protected || LegacyKillSwitchActive;
+    public bool IsWfpPartial => WfpStatus == WfpLockStatus.Partial;
     public bool IsWfpUnknown => WfpStatus == WfpLockStatus.Unknown;
-    public bool HasAnyLock => KillSwitchActive || IsWfpUnknown || Ipv6BlockActive || StrictRulesActive || HasPendingNetworkBackup;
+    public bool KillSwitchActive => KillSwitchProtected;
+    public bool HasUnverifiedOrPartialLock => IsWfpPartial || IsWfpUnknown || !FirewallQuerySucceeded;
+    public bool HasAnyLock => KillSwitchProtected || HasUnverifiedOrPartialLock || Ipv6BlockActive || StrictRulesActive || HasPendingNetworkBackup;
 }
 
 public sealed class RegistryValueBackup
@@ -687,22 +692,23 @@ public static class WindowsNetworkCleaner
         bool hasBackup = false;
         try { hasBackup = File.Exists(BackupFilePath); } catch { }
         if (!IsAdministrator())
-            return new ProtectionLockState(WfpLockStatus.Unknown, false, false, false, hasBackup, "Not running as Administrator");
+            return new ProtectionLockState(WfpLockStatus.Unknown, false, false, false, hasBackup, FirewallQuerySucceeded: false, WfpQueryError: "Not running as Administrator", FirewallQueryError: "Not running as Administrator");
 
         var wfp = WfpKillSwitch.QueryStatus();
 
         string ps =
+            $"$ErrorActionPreference='Stop'; " +
             $"$names = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.Enabled -eq 'True' -and ($_.Name -like 'XGate-*' -or $_.DisplayName -eq '{Ipv6BlockFwRule}') }} | ForEach-Object {{ $_.Name }}); " +
             $"$names -join ','";
         var (rc, output) = RunHiddenSyncWithResult("powershell.exe", $"-NoProfile -NonInteractive -Command \"{ps}\"", timeoutMs: 7000);
         if (rc != 0)
-            return new ProtectionLockState(wfp.Status, false, false, false, hasBackup, wfp.Error);
+            return new ProtectionLockState(wfp.Status, false, false, false, hasBackup, FirewallQuerySucceeded: false, WfpQueryError: wfp.Error, FirewallQueryError: $"Get-NetFirewallRule exited rc={rc}: {output}");
 
         var tokens = output.Split([',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         bool legacyKs = tokens.Any(t => t.Equals($"{KillSwitchFwPrefix}Block-Out", StringComparison.OrdinalIgnoreCase));
         bool v6 = tokens.Any(t => t.Equals(Ipv6BlockFwRule, StringComparison.OrdinalIgnoreCase));
         bool strict = tokens.Any(t => t.StartsWith(StrictFwPrefix, StringComparison.OrdinalIgnoreCase));
-        return new ProtectionLockState(wfp.Status, legacyKs, v6, strict, hasBackup, wfp.Error);
+        return new ProtectionLockState(wfp.Status, legacyKs, v6, strict, hasBackup, FirewallQuerySucceeded: true, WfpQueryError: wfp.Error, FirewallQueryError: null);
     }
 
     /// <summary>

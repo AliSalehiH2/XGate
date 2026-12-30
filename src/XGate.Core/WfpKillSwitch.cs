@@ -7,7 +7,8 @@ namespace XGate.Core;
 public enum WfpLockStatus
 {
     Inactive,
-    Active,
+    Protected,
+    Partial,
     Unknown
 }
 
@@ -40,6 +41,7 @@ public static class WfpKillSwitch
     private static readonly Guid ConditionAleAppId = new("d78e1e87-8644-4ea5-9437-d809ecefc971");
     private static readonly Guid ConditionIpLocalAddress = new("d9ee00de-c1ef-4617-bfe3-ffd8f5a08957");
     private static readonly Guid ConditionIpRemoteAddress = new("b235ae9a-1d64-49b8-a44c-5ff3d9095045");
+    private static readonly Guid ConditionIpLocalPort = new("0c1ba1af-5765-453f-af22-a8f791ac775b");
     private static readonly Guid ConditionIpRemotePort = new("c35a604d-d22b-4e1a-91b4-68f674ee674b");
     private static readonly Guid ConditionIpProtocol = new("3971ef2b-623e-4f9a-8cb1-6e79b806b9a7");
     private static readonly Guid ConditionFlags = new("632ce23b-5167-435c-86d7-e903684aa80c");
@@ -96,6 +98,37 @@ public static class WfpKillSwitch
         if (!allowUdpToServer)
             set.Remove(KnownFilterKeys[1]);
         return set;
+    }
+
+    /// <summary>
+    /// Classifies an enumerated set of filter keys inside XGate's sublayer into:
+    /// - Inactive: zero XGate filters present.
+    /// - Protected: COMPLETE verified policy (both IPv4 &amp; IPv6 catch-all block filters PLUS exact 12 or 13
+    ///   expected permit/block keys, optionally alongside temporary DoH bootstrap keys).
+    /// - Partial: one or more filters exist, but the complete blocking policy is missing/corrupted
+    ///   (NEVER misclassified as Protected!).
+    /// </summary>
+    public static WfpLockStatus ClassifyFilterKeys(ISet<Guid> activeKeys)
+    {
+        if (activeKeys.Count == 0) return WfpLockStatus.Inactive;
+
+        var coreKeys = new HashSet<Guid>(activeKeys);
+        coreKeys.Remove(BootstrapDoHCloudflareKey);
+        coreKeys.Remove(BootstrapDoHGoogleKey);
+
+        bool hasBothBlockFilters =
+            coreKeys.Contains(KnownFilterKeys[11]) &&
+            coreKeys.Contains(KnownFilterKeys[12]);
+        if (!hasBothBlockFilters)
+            return WfpLockStatus.Partial;
+
+        if (GetExpectedFilterKeys(allowUdpToServer: true).SetEquals(coreKeys) ||
+            GetExpectedFilterKeys(allowUdpToServer: false).SetEquals(coreKeys))
+        {
+            return WfpLockStatus.Protected;
+        }
+
+        return WfpLockStatus.Partial;
     }
 
     /// <summary>
@@ -213,8 +246,16 @@ public static class WfpKillSwitch
                     FwpActionPermit, weight: 12, [CondRemoteV4Mask(0xC0A80000u, 0xFFFF0000u, allocs)]);
                 AddFilter(engine, allocs, providerKeyPtr, KnownFilterKeys[8], LayerAleAuthConnectV4, "XGate Permit APIPA 169.254/16",
                     FwpActionPermit, weight: 12, [CondRemoteV4Mask(0xA9FE0000u, 0xFFFF0000u, allocs)]);
-                AddFilter(engine, allocs, providerKeyPtr, KnownFilterKeys[9], LayerAleAuthConnectV4, "XGate Permit DHCPv4",
-                    FwpActionPermit, weight: 12, [CondProtocol(IpProtoUdp), CondRemotePort(67)]);
+                // Narrow DHCPv4 broadcast permit ONLY: UDP local port 68 -> remote broadcast 255.255.255.255:67
+                // (unicast renewals to local LAN routers are already covered by RFC1918 LAN rules; blocks external UDP/67 abuse!)
+                AddFilter(engine, allocs, providerKeyPtr, KnownFilterKeys[9], LayerAleAuthConnectV4, "XGate Permit DHCPv4 Broadcast",
+                    FwpActionPermit, weight: 12,
+                    [
+                        CondProtocol(IpProtoUdp),
+                        CondLocalPort(68),
+                        CondRemotePort(67),
+                        CondRemoteV4Mask(0xFFFFFFFFu, 0xFFFFFFFFu, allocs)
+                    ]);
                 AddFilter(engine, allocs, providerKeyPtr, KnownFilterKeys[10], LayerAleAuthConnectV6, "XGate Permit IPv6 Link-Local",
                     FwpActionPermit, weight: 12, [CondRemoteV6LinkLocal(allocs)]);
 
@@ -232,10 +273,10 @@ public static class WfpKillSwitch
                 }
                 inTxn = false;
 
-                // Verify the EXACT expected filter-key set (13/13 with UDP, 12/12 without UDP)
+                // Verify the EXACT expected filter-key set (13/13 with UDP, 12/12 without UDP) AND Protected classification
                 var expected = GetExpectedFilterKeys(allowUdpToServer);
                 var verify = QueryStatusLocked(engine);
-                if (verify.Status != WfpLockStatus.Active || !expected.SetEquals(verify.ActiveFilterKeys))
+                if (verify.Status != WfpLockStatus.Protected || !expected.SetEquals(verify.ActiveFilterKeys))
                 {
                     log?.Invoke($"[WFP] Post-commit exact key verification failed (status={verify.Status}, found={verify.ActiveFilterKeys.Count}, expected={expected.Count}, err={verify.Error}). Rolling back!");
                     if (FwpmTransactionBegin0(engine, 0) == 0)
@@ -335,9 +376,13 @@ public static class WfpKillSwitch
         }
     }
 
-    public static void RemoveBootstrapDoH()
+    /// <summary>
+    /// Removes temporary XGate-only DoH bootstrap filters and positively verifies via BFE query that
+    /// neither bootstrap key remains active.
+    /// </summary>
+    public static bool RemoveBootstrapDoH(Action<string>? log = null)
     {
-        if (!WindowsNetworkCleaner.IsAdministrator()) return;
+        if (!WindowsNetworkCleaner.IsAdministrator()) return false;
         lock (Sync)
         {
             IntPtr engine = IntPtr.Zero;
@@ -345,13 +390,29 @@ public static class WfpKillSwitch
             try
             {
                 if (FwpmEngineOpen0(null, RpcCAuthnWinnt, IntPtr.Zero, IntPtr.Zero, out engine) != 0 || engine == IntPtr.Zero)
-                    return;
-                if (FwpmTransactionBegin0(engine, 0) != 0) return;
+                {
+                    log?.Invoke("[WFP] RemoveBootstrapDoH failed: could not open BFE engine.");
+                    return false;
+                }
+                if (FwpmTransactionBegin0(engine, 0) != 0) return false;
                 inTxn = true;
                 RemoveBootstrapDoHLocked(engine);
-                if (FwpmTransactionCommit0(engine) == 0) inTxn = false;
+                if (FwpmTransactionCommit0(engine) != 0) return false;
+                inTxn = false;
+
+                var verify = QueryStatusLocked(engine);
+                bool clean = verify.Status != WfpLockStatus.Unknown &&
+                             !verify.ActiveFilterKeys.Contains(BootstrapDoHCloudflareKey) &&
+                             !verify.ActiveFilterKeys.Contains(BootstrapDoHGoogleKey);
+                if (!clean)
+                    log?.Invoke($"[WFP] RemoveBootstrapDoH verification FAILED (status={verify.Status}, err={verify.Error}).");
+                return clean;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                log?.Invoke($"[WFP] RemoveBootstrapDoH exception: {ex.Message}");
+                return false;
+            }
             finally
             {
                 if (inTxn && engine != IntPtr.Zero) _ = FwpmTransactionAbort0(engine);
@@ -393,7 +454,11 @@ public static class WfpKillSwitch
         }
     }
 
-    public static bool HasActiveFilters() => QueryStatus().Status == WfpLockStatus.Active;
+    public static bool HasActiveFilters()
+    {
+        var st = QueryStatus().Status;
+        return st is WfpLockStatus.Protected or WfpLockStatus.Partial;
+    }
 
     public static int GetActiveFilterCount()
     {
@@ -578,7 +643,7 @@ public static class WfpKillSwitch
         var (ok, _, keys, err) = EnumerateSubLayerFiltersFull(engine);
         if (!ok)
             return new WfpQueryResult(WfpLockStatus.Unknown, [], err);
-        return new WfpQueryResult(keys.Count > 0 ? WfpLockStatus.Active : WfpLockStatus.Inactive, keys);
+        return new WfpQueryResult(ClassifyFilterKeys(keys), keys);
     }
 
     private static (bool Ok, List<ulong> Ids, string? Error) EnumerateSubLayerFilters(IntPtr engine)
@@ -688,6 +753,13 @@ public static class WfpKillSwitch
             conditionValue = new FwpValue0 { type = FwpV6AddrMask, ptrValue = ptr }
         };
     }
+
+    private static FwpmFilterCondition0 CondLocalPort(ushort port) => new()
+    {
+        fieldKey = ConditionIpLocalPort,
+        matchType = FwpMatchEqual,
+        conditionValue = new FwpValue0 { type = FwpUint16, uint16 = port }
+    };
 
     private static FwpmFilterCondition0 CondRemotePort(ushort port) => new()
     {

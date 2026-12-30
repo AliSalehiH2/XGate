@@ -180,21 +180,31 @@ public sealed class TrueVpnEngine : IDisposable
 
             var locks = WindowsNetworkCleaner.InspectProtectionLocks();
             LastWfpStatus = locks.WfpStatus;
-            if (locks.KillSwitchActive && !IsConnected)
+            if (locks.KillSwitchProtected && !IsConnected)
             {
                 _killSwitchActive = true;
-                Log("[KillSwitch] Detected active Kill Switch from a previous session — keeping traffic locked until you reconnect or click Release Kill Switch.");
+                Log("[KillSwitch] Detected complete persistent Kill Switch from a previous session — keeping traffic locked until you reconnect or click Release Kill Switch.");
                 SetEngineState(EngineState.ConnectionLost, "Kill Switch Active (Previous Session — Tap orb to reconnect or Release Kill Switch)");
                 return (true, (string?)null);
             }
 
-            if (locks.IsWfpUnknown && !IsConnected)
+            if ((locks.IsWfpPartial || locks.IsWfpUnknown) && !IsConnected)
             {
-                // Fail-closed: NEVER treat Unknown BFE query as Inactive!
+                // NEVER misreport a Partial or Unknown WFP state as Protected/Active!
+                // Surface explicit recovery prompt so user can clean/rebuild cleanly.
                 _killSwitchActive = true;
-                Log($"[KillSwitch] WARNING: Could not verify WFP lock state ({locks.WfpQueryError ?? "BFE query error"}). Treating as locked until verified or released.");
-                SetEngineState(EngineState.ConnectionLost, "Kill Switch Status Unknown — Click Release Kill Switch or open Diagnostics");
-                return (true, $"Could not verify WFP Kill Switch state ({locks.WfpQueryError ?? "BFE error"}).");
+                var msg = locks.IsWfpPartial
+                    ? "Incomplete/partial WFP Kill Switch filters detected (NOT fully protected — click Release Kill Switch or reconnect to rebuild)."
+                    : $"Could not verify WFP Kill Switch state ({locks.WfpQueryError ?? "BFE query error"}). Click Release Kill Switch or check Diagnostics.";
+                Log($"[KillSwitch] WARNING: {msg}");
+                SetEngineState(EngineState.ConnectionLost, locks.IsWfpPartial ? "Partial Kill Switch (Unprotected — Click Release or Reconnect)" : "Kill Switch Status Unknown (BFE error)");
+                return (true, msg);
+            }
+
+            if (!locks.FirewallQuerySucceeded && !IsConnected)
+            {
+                Log($"[Recovery] WARNING: Windows Firewall rule inspection failed ({locks.FirewallQueryError}). Could not verify legacy/IPv6/Strict leftover rules.");
+                return (false, $"Firewall inspection error: {locks.FirewallQueryError}");
             }
 
             if (!IsConnected && (locks.Ipv6BlockActive || locks.StrictRulesActive || locks.HasPendingNetworkBackup))
@@ -976,7 +986,8 @@ public sealed class TrueVpnEngine : IDisposable
                 }
                 finally
                 {
-                    WfpKillSwitch.RemoveBootstrapDoH();
+                    if (!WfpKillSwitch.RemoveBootstrapDoH(log))
+                        log?.Invoke("[WFP] WARNING: Temporary DoH bootstrap filter removal could not be verified clean.");
                 }
             }
         }
@@ -984,15 +995,21 @@ public sealed class TrueVpnEngine : IDisposable
         throw new InvalidOperationException($"Could not resolve IPv4 for '{host}'.");
     }
 
-    private static async Task<List<IPAddress>> ResolveIpv4ViaBootstrapDoHAsync(string host)
+    /// <summary>
+    /// Resolves IPv4 A records over strict-TLS encrypted DNS-over-HTTPS JSON APIs:
+    /// - Cloudflare: https://1.1.1.1/dns-query?name=...&amp;type=A (Accept: application/dns-json)
+    /// - Google:     https://8.8.8.8/resolve?name=...&amp;type=A   (Google's documented JSON API path)
+    /// </summary>
+    public static async Task<List<IPAddress>> ResolveIpv4ViaBootstrapDoHAsync(string host, string[]? endpointsOverride = null)
     {
         using var http = CoreHttp.CreateDirectClient(TimeSpan.FromSeconds(6), allowAutoRedirect: false, connectTimeout: TimeSpan.FromSeconds(4));
         var encoded = Uri.EscapeDataString(host.Trim());
-        foreach (var endpoint in new[]
-        {
+        var endpoints = endpointsOverride ??
+        [
             $"https://1.1.1.1/dns-query?name={encoded}&type=A",
-            $"https://8.8.8.8/dns-query?name={encoded}&type=A"
-        })
+            $"https://8.8.8.8/resolve?name={encoded}&type=A"
+        ];
+        foreach (var endpoint in endpoints)
         {
             try
             {

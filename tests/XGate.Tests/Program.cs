@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -478,10 +479,29 @@ Console.WriteLine("\n=== 8. Behavioral Hardening (GeoIP Bounds, Runtime Dir, Orb
     Assert(dState3 == EngineState.Disconnected && !dKs3 && dWarn3 == null,
         "Verified WFP removal + verified backup restore yields clean Disconnected state");
 
-    // Behavioral check: Expected WFP filter-key sets (13 with UDP, 12 without UDP)
-    Assert(WfpKillSwitch.GetExpectedFilterKeys(allowUdpToServer: true).Count == 13 &&
-           WfpKillSwitch.GetExpectedFilterKeys(allowUdpToServer: false).Count == 12,
+    // Behavioral check: Expected WFP filter-key sets & 4-state Partial/Protected/Inactive classification
+    var full13 = WfpKillSwitch.GetExpectedFilterKeys(allowUdpToServer: true);
+    var tcp12 = WfpKillSwitch.GetExpectedFilterKeys(allowUdpToServer: false);
+    Assert(full13.Count == 13 && tcp12.Count == 12,
         "WfpKillSwitch defines exact 13-key (TCP+UDP) and 12-key (TCP-only) filter sets");
+    Assert(WfpKillSwitch.ClassifyFilterKeys(new HashSet<Guid>()) == WfpLockStatus.Inactive,
+        "ClassifyFilterKeys classifies empty set as Inactive");
+    Assert(WfpKillSwitch.ClassifyFilterKeys(full13) == WfpLockStatus.Protected &&
+           WfpKillSwitch.ClassifyFilterKeys(tcp12) == WfpLockStatus.Protected,
+        "ClassifyFilterKeys classifies complete 13-key and 12-key sets as Protected");
+
+    // Partial policy (e.g. only 1 permit filter left, or missing IPv6/IPv4 catch-all block) MUST be Partial, NEVER Protected!
+    var onlyOnePermit = new HashSet<Guid> { full13.First() };
+    Assert(WfpKillSwitch.ClassifyFilterKeys(onlyOnePermit) == WfpLockStatus.Partial,
+        "ClassifyFilterKeys classifies single leftover permit filter as Partial (NEVER Protected)");
+    var missingV6Block = new HashSet<Guid>(full13);
+    missingV6Block.Remove(new Guid("7E4A1C2B-9D8E-4F3A-B6C5-10293847570D"));
+    Assert(WfpKillSwitch.ClassifyFilterKeys(missingV6Block) == WfpLockStatus.Partial,
+        "ClassifyFilterKeys classifies policy missing IPv6 catch-all block as Partial (NEVER Protected)");
+    var missingV4Block = new HashSet<Guid>(full13);
+    missingV4Block.Remove(new Guid("7E4A1C2B-9D8E-4F3A-B6C5-10293847570C"));
+    Assert(WfpKillSwitch.ClassifyFilterKeys(missingV4Block) == WfpLockStatus.Partial,
+        "ClassifyFilterKeys classifies policy missing IPv4 catch-all block as Partial (NEVER Protected)");
 
     // Behavioral check: Non-admin WFP query returns Unknown (NEVER falsely Inactive!)
     if (!WindowsNetworkCleaner.IsAdministrator())
@@ -668,29 +688,86 @@ if (WindowsNetworkCleaner.IsAdministrator())
     var ipC = IPAddress.Parse("198.51.100.99");
     var probeAppExe = File.Exists(xrayExe) ? xrayExe : SystemTools.PowerShellExe;
 
-    // Phase A: Fast (<50ms) Native WFP BFE lifecycle test (exact filter-key verification + DoH bootstrap + 3-state status!)
+    // Phase A: Live Native WFP BFE lifecycle + REAL KERNEL PACKET-BLOCK PROOF + LIVE DoH Bootstrap Resolution!
     try
     {
         Assert(WfpKillSwitch.Enable(probeAppExe, ipA, 2053, allowUdpToServer: true, log: Console.WriteLine),
             "LIVE NATIVE WFP: WfpKillSwitch.Enable armed & verified exact 13/13 BFE filter keys");
         var q1 = WfpKillSwitch.QueryStatus();
-        Assert(q1.Status == WfpLockStatus.Active && WfpKillSwitch.GetExpectedFilterKeys(true).SetEquals(q1.ActiveFilterKeys),
-            $"LIVE NATIVE WFP: QueryStatus returned Active with exact 13/13 filter keys");
+        Assert(q1.Status == WfpLockStatus.Protected && WfpKillSwitch.GetExpectedFilterKeys(true).SetEquals(q1.ActiveFilterKeys),
+            "LIVE NATIVE WFP: QueryStatus returned Protected with exact 13/13 filter keys");
 
-        // Test XGate-only DoH bootstrap filter add + remove while Kill Switch stays active!
-        Assert(WfpKillSwitch.EnableBootstrapDoH(probeAppExe, Console.WriteLine),
-            "LIVE NATIVE WFP: EnableBootstrapDoH added XGate-only 1.1.1.1/8.8.8.8:443 permits");
+        // KERNEL PACKET-BLOCK PROOF 1: Unauthorized outbound TCP:443 to 1.1.1.1 MUST be blocked by BFE (WSAEACCES)!
+        bool tcpBlockedByBfe = false;
+        try
+        {
+            using var cli = new TcpClient();
+            cli.Connect(IPAddress.Parse("1.1.1.1"), 443);
+        }
+        catch (SocketException sex) when (sex.SocketErrorCode == SocketError.AccessDenied)
+        {
+            tcpBlockedByBfe = true;
+        }
+        Assert(tcpBlockedByBfe,
+            "LIVE KERNEL BLOCK PROOF: Outbound TCP:443 from unauthorized app blocked by BFE (WSAEACCES 10013)");
+
+        // KERNEL PACKET-BLOCK PROOF 2: External UDP:67 DHCP-rule abuse MUST be blocked by BFE (WSAEACCES)!
+        bool udp67BlockedByBfe = false;
+        try
+        {
+            using var udp = new UdpClient();
+            udp.Connect(IPAddress.Parse("1.1.1.1"), 67);
+            udp.Send([0x01, 0x02, 0x03, 0x04], 4);
+        }
+        catch (SocketException sex) when (sex.SocketErrorCode == SocketError.AccessDenied)
+        {
+            udp67BlockedByBfe = true;
+        }
+        Assert(udp67BlockedByBfe,
+            "LIVE KERNEL BLOCK PROOF: External UDP:67 (DHCP abuse attempt) blocked by BFE (WSAEACCES 10013)");
+
+        // LIVE DoH BOOTSTRAP UNDER LOCKED KILL SWITCH: Test BOTH Cloudflare (/dns-query) AND Google (/resolve)!
+        var selfExe = Environment.ProcessPath!;
+        Assert(WfpKillSwitch.EnableBootstrapDoH(selfExe, Console.WriteLine),
+            "LIVE NATIVE WFP: EnableBootstrapDoH added self-only 1.1.1.1/8.8.8.8:443 permits");
         Assert(WfpKillSwitch.QueryStatus().ActiveFilterKeys.Count == 15,
             "LIVE NATIVE WFP: BFE confirmed 15 active filters (13 KS + 2 DoH bootstrap)");
-        WfpKillSwitch.RemoveBootstrapDoH();
-        Assert(WfpKillSwitch.QueryStatus().ActiveFilterKeys.Count == 13,
-            "LIVE NATIVE WFP: RemoveBootstrapDoH cleanly removed temporary DoH permits while keeping 13 KS filters");
+
+        var cfIps = await TrueVpnEngine.ResolveIpv4ViaBootstrapDoHAsync(
+            "example.com", ["https://1.1.1.1/dns-query?name=example.com&type=A"]);
+        Assert(cfIps.Count > 0,
+            $"LIVE DoH UNDER KILL SWITCH: Cloudflare /dns-query resolved example.com -> {cfIps[0]}");
+
+        var googleIps = await TrueVpnEngine.ResolveIpv4ViaBootstrapDoHAsync(
+            "example.com", ["https://8.8.8.8/resolve?name=example.com&type=A"]);
+        Assert(googleIps.Count > 0,
+            $"LIVE DoH UNDER KILL SWITCH: Google /resolve JSON fallback resolved example.com -> {googleIps[0]}");
+
+        Assert(WfpKillSwitch.RemoveBootstrapDoH(Console.WriteLine),
+            "LIVE NATIVE WFP: RemoveBootstrapDoH returned verified true");
+        var qPostDoh = WfpKillSwitch.QueryStatus();
+        Assert(qPostDoh.Status == WfpLockStatus.Protected && qPostDoh.ActiveFilterKeys.Count == 13,
+            "LIVE NATIVE WFP: Post-DoH state confirmed Protected with exact 13 KS filters");
+
+        // Confirm 1.1.1.1:443 is IMMEDIATELY blocked again after RemoveBootstrapDoH()!
+        bool reblockedAfterDoh = false;
+        try
+        {
+            using var cli2 = new TcpClient();
+            cli2.Connect(IPAddress.Parse("1.1.1.1"), 443);
+        }
+        catch (SocketException sex) when (sex.SocketErrorCode == SocketError.AccessDenied)
+        {
+            reblockedAfterDoh = true;
+        }
+        Assert(reblockedAfterDoh,
+            "LIVE KERNEL BLOCK PROOF: 1.1.1.1:443 immediately re-blocked by BFE (WSAEACCES) after RemoveBootstrapDoH");
 
         Assert(WfpKillSwitch.Enable(probeAppExe, ipC, 443, allowUdpToServer: false, log: Console.WriteLine),
             "LIVE NATIVE WFP: Atomic kernel transaction server switch verified exact 12/12 filter keys");
         var q2 = WfpKillSwitch.QueryStatus();
-        Assert(q2.Status == WfpLockStatus.Active && WfpKillSwitch.GetExpectedFilterKeys(false).SetEquals(q2.ActiveFilterKeys),
-            $"LIVE NATIVE WFP: Exact 12/12 TCP-only filter keys matched after atomic swap");
+        Assert(q2.Status == WfpLockStatus.Protected && WfpKillSwitch.GetExpectedFilterKeys(false).SetEquals(q2.ActiveFilterKeys),
+            "LIVE NATIVE WFP: Exact 12/12 TCP-only filter keys matched as Protected after atomic swap");
     }
     finally
     {
