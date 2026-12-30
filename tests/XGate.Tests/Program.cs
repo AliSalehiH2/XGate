@@ -689,6 +689,23 @@ if (WindowsNetworkCleaner.IsAdministrator())
     var probeAppExe = File.Exists(xrayExe) ? xrayExe : SystemTools.PowerShellExe;
 
     // Phase A: Live Native WFP BFE lifecycle + REAL KERNEL PACKET-BLOCK PROOF + LIVE DoH Bootstrap Resolution!
+    static string RunNetshWfp(string args)
+    {
+        var netsh = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "netsh.exe");
+        var psi = new System.Diagnostics.ProcessStartInfo(netsh, args)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        using var proc = System.Diagnostics.Process.Start(psi)!;
+        var stdout = proc.StandardOutput.ReadToEnd();
+        proc.WaitForExit(10000);
+        return stdout;
+    }
+
+    _ = RunNetshWfp("wfp set options netevents = ON");
     try
     {
         Assert(WfpKillSwitch.Enable(probeAppExe, ipA, 2053, allowUdpToServer: true, log: Console.WriteLine),
@@ -711,7 +728,9 @@ if (WindowsNetworkCleaner.IsAdministrator())
         Assert(tcpBlockedByBfe,
             "LIVE KERNEL BLOCK PROOF: Outbound TCP:443 from unauthorized app blocked by BFE (WSAEACCES 10013)");
 
-        // KERNEL PACKET-BLOCK PROOF 2: External UDP:67 DHCP-rule abuse MUST be blocked by BFE (WSAEACCES)!
+        // KERNEL PACKET-BLOCK PROOF 2: External UDP:67 DHCP-rule abuse MUST be dropped by BFE!
+        // Note: Windows tcpip.sys evaluates UDP at ALE_AUTH_CONNECT_V4 and either returns WSAEACCES OR silently
+        // drops the datagram while logging FWPM_NET_EVENT_TYPE_CLASSIFY_DROP in BFE NetEvents.
         bool udp67BlockedByBfe = false;
         try
         {
@@ -723,8 +742,43 @@ if (WindowsNetworkCleaner.IsAdministrator())
         {
             udp67BlockedByBfe = true;
         }
+        if (!udp67BlockedByBfe)
+        {
+            await Task.Delay(250);
+            var evXml = RunNetshWfp("wfp show netevents file = - protocol = 17 remoteaddr = 1.1.1.1 remoteport = 67 timewindow = 30");
+            udp67BlockedByBfe = evXml.Contains("FWPM_NET_EVENT_TYPE_CLASSIFY_DROP", StringComparison.OrdinalIgnoreCase)
+                && evXml.Contains("<remotePort>67</remotePort>", StringComparison.OrdinalIgnoreCase);
+        }
         Assert(udp67BlockedByBfe,
-            "LIVE KERNEL BLOCK PROOF: External UDP:67 (DHCP abuse attempt) blocked by BFE (WSAEACCES 10013)");
+            "LIVE KERNEL BLOCK PROOF: External UDP:67 (DHCP abuse attempt) dropped by BFE (WSAEACCES / CLASSIFY_DROP)");
+
+        // KERNEL PACKET-BLOCK PROOF 3: Direct plaintext UDP:53 DNS query to 1.1.1.1 MUST fail & be dropped by BFE!
+        bool udp53BlockedByBfe = false;
+        try
+        {
+            using var dnsUdp = new UdpClient();
+            dnsUdp.Client.ReceiveTimeout = 1000;
+            dnsUdp.Connect(IPAddress.Parse("1.1.1.1"), 53);
+            // Minimal valid DNS A-record query for example.com
+            byte[] dnsQuery =
+            [
+                0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x07, (byte)'e', (byte)'x', (byte)'a', (byte)'m', (byte)'p', (byte)'l', (byte)'e',
+                0x03, (byte)'c', (byte)'o', (byte)'m', 0x00, 0x00, 0x01, 0x00, 0x01
+            ];
+            dnsUdp.Send(dnsQuery, dnsQuery.Length);
+            IPEndPoint? ep = null;
+            _ = dnsUdp.Receive(ref ep); // Must NEVER receive a reply while Kill Switch is armed!
+        }
+        catch (SocketException sex) when (sex.SocketErrorCode is SocketError.AccessDenied or SocketError.TimedOut)
+        {
+            await Task.Delay(200);
+            var evDns = RunNetshWfp("wfp show netevents file = - protocol = 17 remoteaddr = 1.1.1.1 remoteport = 53 timewindow = 30");
+            udp53BlockedByBfe = sex.SocketErrorCode == SocketError.AccessDenied
+                || evDns.Contains("FWPM_NET_EVENT_TYPE_CLASSIFY_DROP", StringComparison.OrdinalIgnoreCase);
+        }
+        Assert(udp53BlockedByBfe,
+            "LIVE KERNEL BLOCK PROOF: Direct UDP:53 plaintext DNS leak blocked & logged as BFE CLASSIFY_DROP");
 
         // LIVE DoH BOOTSTRAP UNDER LOCKED KILL SWITCH: Test BOTH Cloudflare (/dns-query) AND Google (/resolve)!
         var selfExe = Environment.ProcessPath!;
@@ -772,6 +826,7 @@ if (WindowsNetworkCleaner.IsAdministrator())
     finally
     {
         bool removed = WfpKillSwitch.Remove(Console.WriteLine);
+        _ = RunNetshWfp("wfp set options netevents = OFF");
         Assert(removed, "LIVE NATIVE WFP: WfpKillSwitch.Remove returned verified true");
     }
 
@@ -788,7 +843,7 @@ if (WindowsNetworkCleaner.IsAdministrator())
             "LIVE WFP: ApplyStrictFirewallRules armed all 3 all-adapter DNS/DoT/STUN rules");
 
         var locks = WindowsNetworkCleaner.InspectProtectionLocks();
-        Assert(!locks.KillSwitchActive && locks.Ipv6BlockActive && locks.StrictRulesActive,
+        Assert(locks.FirewallQuerySucceeded && !locks.KillSwitchActive && locks.Ipv6BlockActive && locks.StrictRulesActive,
             "LIVE WFP: InspectProtectionLocks detected IPv6 + Strict rules accurately");
     }
     finally
