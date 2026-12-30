@@ -208,6 +208,16 @@
                             <StackPanel>
                                 <Grid>
                                     <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
+                                        <TextBlock Text="⚡ Turbo Fast Mode" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource StatusAmber}"/>
+                                        <TextBlock Text="Fast connect · no KS/cleanup" FontSize="9.5" Foreground="{StaticResource TextMuted}"/>
+                                    </StackPanel>
+                                    <CheckBox x:Name="TurboModeToggle" Style="{StaticResource PillToggleStyle}" HorizontalAlignment="Right" VerticalAlignment="Center" IsChecked="False"
+                                              ToolTip="Opt-in fast/direct mode (disabled by default): skips WFP Kill Switch, IPv6/firewall rules, Windows proxy cleanup, and blocking exit probes for instant connect/switch, MTU 1420 + 4MB buffers, and QUIC/HTTP3. Turn OFF for full Kill Switch &amp; leak protection."
+                                              Checked="TurboModeToggle_Changed" Unchecked="TurboModeToggle_Changed"/>
+                                </Grid>
+                                <Border Height="1" Background="{StaticResource BorderSubtle}" Margin="0,8,0,8"/>
+                                <Grid x:Name="KillSwitchRow">
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
                                         <TextBlock Text="Kill Switch (WFP)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
                                         <TextBlock Text="Fail-closed Global/Strict" FontSize="9.5" Foreground="{StaticResource TextMuted}"/>
                                     </StackPanel>
@@ -216,7 +226,7 @@
                                               Checked="KillSwitchToggle_Changed" Unchecked="KillSwitchToggle_Changed"/>
                                 </Grid>
                                 <Border Height="1" Background="{StaticResource BorderSubtle}" Margin="0,8,0,8"/>
-                                <Grid>
+                                <Grid x:Name="BlockQuicRow">
                                     <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
                                         <TextBlock Text="Block QUIC (UDP:443)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
                                         <TextBlock Text="Off = HTTP/3 on UDP nodes" FontSize="9.5" Foreground="{StaticResource TextMuted}"/>
@@ -555,20 +565,27 @@
 
                                 <!-- Compact-Mode Windscribe-style protection & live-stats footer -->
                                 <StackPanel x:Name="CompactFooterPanel" DockPanel.Dock="Top" Visibility="Collapsed">
-                                    <Grid Margin="0,2,0,7">
+                                    <Grid Margin="0,1,0,6">
                                         <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
                                             <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                            <CheckBox x:Name="CompactKillSwitchToggle" Style="{StaticResource PillToggleStyle}" IsChecked="True" VerticalAlignment="Center" Margin="0,0,7,0"
-                                                      Checked="CompactKillSwitchToggle_Changed" Unchecked="CompactKillSwitchToggle_Changed"/>
-                                            <TextBlock Text="Kill Switch" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
+                                            <CheckBox x:Name="CompactTurboToggle" Style="{StaticResource PillToggleStyle}" IsChecked="False" VerticalAlignment="Center" Margin="0,0,5,0"
+                                                      ToolTip="⚡ Turbo Fast Mode: instant connect, skips Kill Switch / firewall / proxy cleanup (MTU 1420 + 4MB + QUIC ON)"
+                                                      Checked="CompactTurboToggle_Changed" Unchecked="CompactTurboToggle_Changed"/>
+                                            <TextBlock Text="⚡Turbo" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource StatusAmber}" VerticalAlignment="Center"/>
                                         </StackPanel>
-                                        <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                                            <CheckBox x:Name="CompactBlockQuicToggle" Style="{StaticResource PillToggleStyle}" IsChecked="True" VerticalAlignment="Center" Margin="0,0,7,0"
+                                        <StackPanel x:Name="CompactKillSwitchWrap" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <CheckBox x:Name="CompactKillSwitchToggle" Style="{StaticResource PillToggleStyle}" IsChecked="True" VerticalAlignment="Center" Margin="0,0,5,0"
+                                                      Checked="CompactKillSwitchToggle_Changed" Unchecked="CompactKillSwitchToggle_Changed"/>
+                                            <TextBlock Text="KS" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" ToolTip="Native WFP Kill Switch"/>
+                                        </StackPanel>
+                                        <StackPanel x:Name="CompactBlockQuicWrap" Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                            <CheckBox x:Name="CompactBlockQuicToggle" Style="{StaticResource PillToggleStyle}" IsChecked="True" VerticalAlignment="Center" Margin="0,0,5,0"
                                                       Checked="CompactBlockQuicToggle_Changed" Unchecked="CompactBlockQuicToggle_Changed"/>
-                                            <TextBlock Text="Block QUIC" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
+                                            <TextBlock Text="NoQUIC" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" ToolTip="Block UDP:443 QUIC"/>
                                         </StackPanel>
                                     </Grid>
                                     <Border Height="1" Background="{StaticResource BorderSubtle}" Margin="0,0,0,6"/>

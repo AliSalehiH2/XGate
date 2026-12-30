@@ -220,10 +220,10 @@ public partial class MainWindow : Window
             {
                 case EngineState.Connected:
                     SetOrbVisualState("connected");
-                    HeroTitleText.Text = "VPN Connected";
+                    HeroTitleText.Text = _engine.IsActiveSessionTurbo ? "⚡ Turbo Connected" : "VPN Connected";
                     var exitSuffix = !string.IsNullOrWhiteSpace(_engine.VerifiedExitIp)
                         ? $"Exit {_engine.VerifiedExitIp}"
-                        : "Verified 204";
+                        : (_engine.IsActiveSessionTurbo ? $"MTU {TrueVpnEngine.TurboTunMtu}" : "Verified 204");
                     HeroSubtitleText.Text = _engine.ActiveNode != null
                         ? $"{_engine.ActiveNode.Name} · {_engine.ActiveNode.ProtocolBadge} · {exitSuffix}"
                         : note;
@@ -514,6 +514,9 @@ public partial class MainWindow : Window
         _state = StateStore.Load();
         _engine.KillSwitchEnabled = _state.KillSwitchEnabled;
         _engine.BlockQuic = _state.BlockQuic;
+        _engine.TurboFastMode = _state.TurboFastMode;
+        TurboModeToggle.IsChecked = _state.TurboFastMode;
+        CompactTurboToggle.IsChecked = _state.TurboFastMode;
         KillSwitchToggle.IsChecked = _state.KillSwitchEnabled;
         CompactKillSwitchToggle.IsChecked = _state.KillSwitchEnabled;
         BlockQuicToggle.IsChecked = _state.BlockQuic;
@@ -522,9 +525,57 @@ public partial class MainWindow : Window
         RouteBypassIranRadio.IsChecked = _state.RouteMode == VpnRouteMode.BypassIran;
         RouteStrictRadio.IsChecked = _state.RouteMode == VpnRouteMode.StrictAntiLeak;
         RouteGlobalRadio.IsChecked = _state.RouteMode == VpnRouteMode.GlobalTrueVpn;
+        SyncTurboToggleVisuals();
         UpdateRouteDetailText();
         UpdateUsageBanner();
         RebuildServerCards();
+    }
+
+    private void SyncTurboToggleVisuals()
+    {
+        bool turboActive = _state.TurboFastMode && _state.RouteMode != VpnRouteMode.StrictAntiLeak;
+        if (KillSwitchRow != null) KillSwitchRow.Opacity = turboActive ? 0.45 : 1.0;
+        if (BlockQuicRow != null) BlockQuicRow.Opacity = turboActive ? 0.45 : 1.0;
+        if (CompactKillSwitchWrap != null) CompactKillSwitchWrap.Opacity = turboActive ? 0.45 : 1.0;
+        if (CompactBlockQuicWrap != null) CompactBlockQuicWrap.Opacity = turboActive ? 0.45 : 1.0;
+        if (CleanNetStatusText != null)
+            CleanNetStatusText.Text = turboActive ? "⚡ Turbo Fast (KS/Cleanup Off)" : "Clean Network Enforced";
+    }
+
+    private async void TurboModeToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        await ApplyTurboModeToggleAsync(TurboModeToggle.IsChecked == true);
+    }
+
+    private async void CompactTurboToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        await ApplyTurboModeToggleAsync(CompactTurboToggle.IsChecked == true);
+    }
+
+    private async Task ApplyTurboModeToggleAsync(bool enabled)
+    {
+        if (TurboModeToggle.IsChecked != enabled) TurboModeToggle.IsChecked = enabled;
+        if (CompactTurboToggle.IsChecked != enabled) CompactTurboToggle.IsChecked = enabled;
+        if (_state.TurboFastMode == enabled) return;
+
+        _state.TurboFastMode = enabled;
+        _engine.TurboFastMode = enabled;
+        if (enabled && _state.RouteMode == VpnRouteMode.StrictAntiLeak)
+        {
+            _state.RouteMode = VpnRouteMode.GlobalTrueVpn;
+            RouteGlobalRadio.IsChecked = true;
+        }
+        StateStore.Save(_state);
+        SyncTurboToggleVisuals();
+        UpdateRouteDetailText();
+        _engine.Log($"[Turbo] User toggled Turbo Fast Mode -> {(enabled ? "ON (Instant connect · MTU 1420 · 4MB · QUIC ON · KS/Firewall/Cleanup bypassed)" : "OFF (Standard fail-closed protection)")}.");
+
+        if (_engine.IsConnected && _engine.ActiveNode != null && !_isConnecting && !_isDisconnecting)
+        {
+            await ConnectNodeAsync(_engine.ActiveNode);
+        }
     }
 
     private async void KillSwitchToggle_Changed(object sender, RoutedEventArgs e)
@@ -941,6 +992,16 @@ public partial class MainWindow : Window
 
     private async Task RunLatencyBenchmarkAsync()
     {
+        if (_engine.IsKillSwitchActive)
+        {
+            System.Windows.MessageBox.Show(
+                "The WFP Kill Switch is currently active and blocks direct probes to other servers.\n\nDisconnect, switch to Bypass IR, or enable ⚡ Turbo Fast Mode to run Ping / Auto-Best.",
+                "Kill Switch Active",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            return;
+        }
+
         TestAllBtn.IsEnabled = false;
         AutoBestBtn.IsEnabled = false;
         TestAllBtn.Content = "Testing...";
@@ -959,7 +1020,7 @@ public partial class MainWindow : Window
         {
             TestAllBtn.IsEnabled = true;
             AutoBestBtn.IsEnabled = true;
-            TestAllBtn.Content = "Test Pings";
+            TestAllBtn.Content = _state.CompactMode ? "Ping" : "Test Pings";
         }
     }
 
@@ -969,7 +1030,15 @@ public partial class MainWindow : Window
         _state.RouteMode = RouteStrictRadio.IsChecked == true ? VpnRouteMode.StrictAntiLeak
                          : RouteBypassIranRadio.IsChecked == true ? VpnRouteMode.BypassIran
                          : VpnRouteMode.GlobalTrueVpn;
+        if (_state.RouteMode == VpnRouteMode.StrictAntiLeak && _state.TurboFastMode)
+        {
+            _state.TurboFastMode = false;
+            _engine.TurboFastMode = false;
+            if (TurboModeToggle != null) TurboModeToggle.IsChecked = false;
+            if (CompactTurboToggle != null) CompactTurboToggle.IsChecked = false;
+        }
         StateStore.Save(_state);
+        SyncTurboToggleVisuals();
         UpdateRouteDetailText();
         if (_engine.IsConnected && _engine.ActiveNode != null && !_isConnecting)
         {
@@ -985,9 +1054,15 @@ public partial class MainWindow : Window
             RouteModeDetailLine1.Text = "STRICT ANTI-LEAK: WebRTC STUN + DoT + IPv6 BLOCKED";
             RouteModeDetailLine2.Text = "DNS: DoH-only · SMHNR/LLMNR/Browser DoH locked";
         }
+        else if (_state.TurboFastMode)
+        {
+            var modeTag = _state.RouteMode == VpnRouteMode.BypassIran ? "Bypass IR" : "Global";
+            RouteModeDetailLine1.Text = $"⚡ TURBO ({modeTag}) · MTU {TrueVpnEngine.TurboTunMtu} · {TrueVpnEngine.TurboTunTcpBufferSize} buf";
+            RouteModeDetailLine2.Text = "Fast direct connect · QUIC/HTTP3 ON · KS/Cleanup bypassed";
+        }
         else if (_state.RouteMode == VpnRouteMode.BypassIran)
         {
-            RouteModeDetailLine1.Text = "Kernel Bypass IR (MTU 1500) · Meter: VPN";
+            RouteModeDetailLine1.Text = "Kernel Bypass IR (MTU 1360) · Meter: VPN";
             RouteModeDetailLine2.Text = "DNS: DoH + direct IR DNS (anti-sinkhole)";
         }
         else
@@ -1035,7 +1110,18 @@ public partial class MainWindow : Window
             _isConnecting = false;
             SyncKillSwitchBanner();
             SetOrbVisualState("connected");
-            if (_engine.IsExitVerified)
+            if (_engine.IsActiveSessionTurbo)
+            {
+                HeroTitleText.Text = "⚡ Turbo Connected";
+                var exitSuffix = !string.IsNullOrWhiteSpace(_engine.VerifiedExitIp)
+                    ? $"Exit {_engine.VerifiedExitIp}"
+                    : $"MTU {TrueVpnEngine.TurboTunMtu}";
+                HeroSubtitleText.Text = $"{node.Name} · {node.ProtocolBadge} · {exitSuffix}";
+                HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("StatusGreen");
+                HeaderStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextPrimary");
+                HeaderStatusText.Text = $"⚡ Turbo · {node.Name}";
+            }
+            else if (_engine.IsExitVerified)
             {
                 HeroTitleText.Text = "VPN Connected";
                 var exitSuffix = !string.IsNullOrWhiteSpace(_engine.VerifiedExitIp)

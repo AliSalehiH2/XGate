@@ -388,18 +388,23 @@ public static class XrayConfigBuilder
             ss["tlsSettings"] = tls;
         }
 
+        // When outbound dial address is pinned to resolvedServerIp (prevents DNS/CDN drift), preserve the
+        // node's domain name as the HTTP Host header for ws/httpupgrade/xhttp even when host= was omitted.
+        var hostFallback = !System.Net.IPAddress.TryParse(node.Host, out _) ? node.Host : "";
+        var effectiveHttpHost = !string.IsNullOrWhiteSpace(node.WsHost) ? node.WsHost : hostFallback;
+
         if (net == "ws")
         {
             var ws = new JsonObject { ["path"] = string.IsNullOrWhiteSpace(node.WsPath) ? "/" : node.WsPath };
-            if (!string.IsNullOrWhiteSpace(node.WsHost))
-                ws["headers"] = new JsonObject { ["Host"] = node.WsHost };
+            if (!string.IsNullOrWhiteSpace(effectiveHttpHost))
+                ws["headers"] = new JsonObject { ["Host"] = effectiveHttpHost };
             ss["wsSettings"] = ws;
         }
         else if (net == "httpupgrade")
         {
             var hu = new JsonObject { ["path"] = string.IsNullOrWhiteSpace(node.WsPath) ? "/" : node.WsPath };
-            if (!string.IsNullOrWhiteSpace(node.WsHost))
-                hu["host"] = node.WsHost;
+            if (!string.IsNullOrWhiteSpace(effectiveHttpHost))
+                hu["host"] = effectiveHttpHost;
             ss["httpupgradeSettings"] = hu;
         }
         else if (net == "grpc")
@@ -412,7 +417,7 @@ public static class XrayConfigBuilder
         else if (net == "xhttp" || net == "splithttp")
         {
             var xh = new JsonObject { ["path"] = string.IsNullOrWhiteSpace(node.WsPath) ? "/" : node.WsPath };
-            if (!string.IsNullOrWhiteSpace(node.WsHost)) xh["host"] = node.WsHost;
+            if (!string.IsNullOrWhiteSpace(effectiveHttpHost)) xh["host"] = effectiveHttpHost;
             ss["xhttpSettings"] = xh;
         }
 

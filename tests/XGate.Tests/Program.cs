@@ -637,6 +637,52 @@ Console.WriteLine("\n=== 8. Behavioral Hardening (GeoIP Bounds, Runtime Dir, Orb
     {
         try { Directory.Delete(tmpCorruptDir, recursive: true); } catch { }
     }
+
+    // CDN ws / httpupgrade Host header fallback when outbound is pinned to resolvedServerIp
+    var wsNoHost = new ServerNode
+    {
+        Name = "CDN-WS-NoHost",
+        Protocol = ProxyProtocol.Vless,
+        Host = "cdn.example.com",
+        Port = 80,
+        UuidOrPassword = "11111111-1111-1111-1111-111111111111",
+        Network = "ws",
+        Security = "none",
+        WsPath = "/ws",
+        WsHost = ""
+    };
+    var wsCdnJson = System.Text.Json.Nodes.JsonNode.Parse(XrayConfigBuilder.BuildJson(wsNoHost, VpnRouteMode.GlobalTrueVpn, 20808, resolvedServerIp: "198.51.100.42"))!;
+    var wsHostHeader = wsCdnJson["outbounds"]![0]!["streamSettings"]!["wsSettings"]!["headers"]?["Host"]?.GetValue<string>();
+    Assert(wsHostHeader == "cdn.example.com",
+        "XrayConfigBuilder preserves domain Host header for ws without TLS/host= when dial IP is pinned");
+
+    var huNoHost = new ServerNode
+    {
+        Name = "CDN-HU-NoHost",
+        Protocol = ProxyProtocol.Vless,
+        Host = "edge.example.org",
+        Port = 80,
+        UuidOrPassword = "11111111-1111-1111-1111-111111111111",
+        Network = "httpupgrade",
+        Security = "none",
+        WsPath = "/up",
+        WsHost = ""
+    };
+    var huCdnJson = System.Text.Json.Nodes.JsonNode.Parse(XrayConfigBuilder.BuildJson(huNoHost, VpnRouteMode.GlobalTrueVpn, 20808, resolvedServerIp: "198.51.100.43"))!;
+    var huHostHeader = huCdnJson["outbounds"]![0]!["streamSettings"]!["httpupgradeSettings"]?["host"]?.GetValue<string>();
+    Assert(huHostHeader == "edge.example.org",
+        "XrayConfigBuilder preserves domain host for httpupgrade without TLS/host= when dial IP is pinned");
+
+    // Turbo Fast Mode opt-in & Strict override tests
+    Assert(new AppState().TurboFastMode == false,
+        "AppState.TurboFastMode defaults to false (safe fail-closed by default)");
+    var turboProf = TrueVpnEngine.ResolveSessionProfile(turboFastMode: true, VpnRouteMode.GlobalTrueVpn, blockQuic: true);
+    Assert(turboProf.Mtu == TrueVpnEngine.TurboTunMtu && turboProf.TcpBufferSize == "4MB" && !turboProf.BlockQuic &&
+           !turboProf.EnforceFirewallAndKillSwitch && !turboProf.EnforceCleanNetwork && !turboProf.BlockingExitProbe,
+        "Turbo Fast Mode selects MTU 1420, 4MB buffers, QUIC ON, and skips Kill Switch/firewall/cleanup/blocking probe");
+    var strictOverrideProf = TrueVpnEngine.ResolveSessionProfile(turboFastMode: true, VpnRouteMode.StrictAntiLeak, blockQuic: false);
+    Assert(strictOverrideProf.EnforceFirewallAndKillSwitch && strictOverrideProf.BlockQuic && strictOverrideProf.Mtu == TrueVpnEngine.TunMtu,
+        "StrictAntiLeak mode always overrides TurboFastMode and enforces fail-closed protection + QUIC block");
 }
 
 Console.WriteLine("\n=== 9. Offline ECDSA P-256 Update Signature Verification ===");

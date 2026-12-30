@@ -95,4 +95,5 @@ public sealed class AppState
     public bool KillSwitchEnabled { get; set; } = true;
     public bool BlockQuic { get; set; } = true;
     public bool CompactMode { get; set; } = true;
+    public bool TurboFastMode { get; set; }
 }
