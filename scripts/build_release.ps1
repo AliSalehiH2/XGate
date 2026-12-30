@@ -2,6 +2,7 @@
     [Parameter(Mandatory=$true)][string]$Version,
     [string]$Changelog = "In-app delta update",
     [string]$SigningKeyPath = (Join-Path $env:USERPROFILE ".xgate-signing\release-ecdsa-p256.pem"),
+    [switch]$AllowUnsignedDevBuild,
     [switch]$SkipInstaller
 )
 $ErrorActionPreference = "Stop"
@@ -10,23 +11,35 @@ $pub = Join-Path $root "publish\app_v$($Version.Replace('.',''))"
 $dist = Join-Path $root "dist"
 New-Item -ItemType Directory -Path $dist -Force | Out-Null
 
-function Sign-CanonicalPayload([string]$Payload, [string]$KeyPath) {
-    if ([string]::IsNullOrWhiteSpace($KeyPath) -or -not (Test-Path $KeyPath)) {
-        Write-Warning "Offline signing key not found at '$KeyPath' — manifest will be unsigned."
+# Fail closed if offline ECDSA signing key is missing (never silently emit unsigned releases!)
+if (-not $AllowUnsignedDevBuild) {
+    if ([string]::IsNullOrWhiteSpace($SigningKeyPath) -or -not (Test-Path $SigningKeyPath)) {
+        throw "FAIL-CLOSED: Offline ECDSA P-256 signing key not found at '$SigningKeyPath'. Refusing to build an unsigned release (pass -AllowUnsignedDevBuild only for local dev testing)."
+    }
+}
+
+function Sign-AndVerifyCanonicalPayload([string]$Payload, [string]$KeyPath) {
+    if ($AllowUnsignedDevBuild -and ([string]::IsNullOrWhiteSpace($KeyPath) -or -not (Test-Path $KeyPath))) {
+        Write-Warning "Unsigned local dev build requested - skipping ECDSA signature."
         return ""
     }
     $openssl = "C:\Program Files\Git\usr\bin\openssl.exe"
     if (-not (Test-Path $openssl)) { $openssl = "openssl" }
     $tmpIn = [System.IO.Path]::GetTempFileName()
     $tmpSig = [System.IO.Path]::GetTempFileName()
+    $tmpPub = [System.IO.Path]::GetTempFileName()
     try {
         $utf8NoBomLocal = New-Object System.Text.UTF8Encoding($false)
         [System.IO.File]::WriteAllText($tmpIn, $Payload, $utf8NoBomLocal)
         & $openssl dgst -sha256 -sign $KeyPath -out $tmpSig $tmpIn
         if ($LASTEXITCODE -ne 0) { throw "OpenSSL signing failed (rc=$LASTEXITCODE)" }
+        & $openssl pkey -in $KeyPath -pubout -out $tmpPub
+        if ($LASTEXITCODE -ne 0) { throw "OpenSSL pubkey export failed (rc=$LASTEXITCODE)" }
+        & $openssl dgst -sha256 -verify $tmpPub -signature $tmpSig $tmpIn | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "ECDSA signature self-verification FAILED!" }
         return [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($tmpSig))
     } finally {
-        Remove-Item $tmpIn, $tmpSig -Force -ErrorAction SilentlyContinue
+        Remove-Item $tmpIn, $tmpSig, $tmpPub -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -52,9 +65,9 @@ Remove-Item $patchStage -Recurse -Force
 
 $patchHash = (Get-FileHash $patchZip -Algorithm SHA256).Hash.ToLowerInvariant()
 $patchSize = (Get-Item $patchZip).Length
-$patchSig = Sign-CanonicalPayload "xgate-patch-v1|$Version|$patchHash|$patchSize" $SigningKeyPath
+$patchSig = Sign-AndVerifyCanonicalPayload "xgate-patch-v1|$Version|$patchHash|$patchSize" $SigningKeyPath
 
-# 2. Optional full Inno Setup installer (version & publish dir passed dynamically — zero hardcoded versions)
+# 2. Optional full Inno Setup installer (version & publish dir passed dynamically - zero hardcoded versions)
 $setupSize = 0; $setupHash = ""; $setupSig = ""
 if (-not $SkipInstaller) {
     $iscc = Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"
@@ -63,7 +76,7 @@ if (-not $SkipInstaller) {
     $setupExe = Join-Path $dist "XGate-Setup-$Version.exe"
     $setupSize = (Get-Item $setupExe).Length
     $setupHash = (Get-FileHash $setupExe -Algorithm SHA256).Hash.ToLowerInvariant()
-    $setupSig = Sign-CanonicalPayload "xgate-setup-v1|$Version|$setupHash|$setupSize" $SigningKeyPath
+    $setupSig = Sign-AndVerifyCanonicalPayload "xgate-setup-v1|$Version|$setupHash|$setupSize" $SigningKeyPath
 }
 
 $manifest = [ordered]@{
@@ -78,9 +91,12 @@ $manifest = [ordered]@{
     patchSignature = $patchSig
     changelog = $Changelog
 }
+$manifestJson = $manifest | ConvertTo-Json -Depth 4
 $manifestPath = Join-Path $dist "version-$Version.json"
+$latestManifestPath = Join-Path $dist "version.json"
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-[System.IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 4), $utf8NoBom)
+[System.IO.File]::WriteAllText($manifestPath, $manifestJson, $utf8NoBom)
+[System.IO.File]::WriteAllText($latestManifestPath, $manifestJson, $utf8NoBom)
 Write-Host "PATCH: $patchZip ($patchSize B, sha256=$patchHash, signed=$([bool]$patchSig))"
 if (-not $SkipInstaller) { Write-Host "SETUP: $setupExe ($setupSize B, sha256=$setupHash, signed=$([bool]$setupSig))" }
-Write-Host "MANIFEST: $manifestPath"
+Write-Host "MANIFEST: $manifestPath + $latestManifestPath"

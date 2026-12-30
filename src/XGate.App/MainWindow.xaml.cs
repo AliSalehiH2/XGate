@@ -382,6 +382,9 @@ public partial class MainWindow : Window
     {
         _state = StateStore.Load();
         _engine.KillSwitchEnabled = _state.KillSwitchEnabled;
+        _engine.BlockQuic = _state.BlockQuic;
+        KillSwitchToggle.IsChecked = _state.KillSwitchEnabled;
+        BlockQuicToggle.IsChecked = _state.BlockQuic;
         SubUrlBox.Text = _state.SubscriptionUrl;
         RouteBypassIranRadio.IsChecked = _state.RouteMode == VpnRouteMode.BypassIran;
         RouteStrictRadio.IsChecked = _state.RouteMode == VpnRouteMode.StrictAntiLeak;
@@ -389,6 +392,40 @@ public partial class MainWindow : Window
         UpdateRouteDetailText();
         UpdateUsageBanner();
         RebuildServerCards();
+    }
+
+    private async void KillSwitchToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        bool enabled = KillSwitchToggle.IsChecked == true;
+        if (_state.KillSwitchEnabled == enabled) return;
+        _state.KillSwitchEnabled = enabled;
+        _engine.KillSwitchEnabled = enabled;
+        StateStore.Save(_state);
+        UpdateRouteDetailText();
+        _engine.Log($"[KillSwitch] User toggled Native WFP Kill Switch -> {(enabled ? "ON (Fail-Closed)" : "OFF")}.");
+
+        if (_engine.IsConnected && _engine.ActiveNode != null && _state.RouteMode != VpnRouteMode.BypassIran && !_isConnecting && !_isDisconnecting)
+        {
+            await ConnectNodeAsync(_engine.ActiveNode);
+        }
+    }
+
+    private async void BlockQuicToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        bool block = BlockQuicToggle.IsChecked == true;
+        if (_state.BlockQuic == block) return;
+        _state.BlockQuic = block;
+        _engine.BlockQuic = block;
+        StateStore.Save(_state);
+        UpdateRouteDetailText();
+        _engine.Log($"[Routing] User toggled Block QUIC (UDP:443) -> {(block ? "ON (HTTP/2 TCP)" : "OFF (Allow HTTP/3 UDP)")}.");
+
+        if (_engine.IsConnected && _engine.ActiveNode != null && _state.RouteMode != VpnRouteMode.StrictAntiLeak && !_isConnecting && !_isDisconnecting)
+        {
+            await ConnectNodeAsync(_engine.ActiveNode);
+        }
     }
 
     private void UpdateUsageBanner()
@@ -798,8 +835,10 @@ public partial class MainWindow : Window
         }
         else
         {
-            RouteModeDetailLine1.Text = $"TUN: XGate-VPN · MTU {TrueVpnEngine.TunMtu}";
-            RouteModeDetailLine2.Text = "DNS: DoH 1.1.1.1 / 8.8.8.8 · QUIC off";
+            var ksLabel = _state.KillSwitchEnabled ? "WFP Kill Switch ON" : "Kill Switch OFF";
+            var quicLabel = _state.BlockQuic ? "QUIC off" : "QUIC/HTTP3 on";
+            RouteModeDetailLine1.Text = $"TUN: XGate-VPN · MTU {TrueVpnEngine.TunMtu} · {ksLabel}";
+            RouteModeDetailLine2.Text = $"DNS: DoH 1.1.1.1 / 8.8.8.8 · {quicLabel}";
         }
     }
 
@@ -833,9 +872,9 @@ public partial class MainWindow : Window
         try
         {
             // Run ENTIRE engine connect pipeline off the UI thread so Shamsa animation & clicks stay locked at 60-144 FPS!
+            // Never pass unrelated subscription server IPs to the Kill Switch — native WFP allows ONLY xray.exe -> active server IP:port.
             var routeMode = _state.RouteMode;
-            var configuredHosts = AllNodes().Select(n => n.Host).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            await Task.Run(() => _engine.ConnectAsync(node, routeMode, enforceCleanNetwork: true, extraAllowedHosts: configuredHosts));
+            await Task.Run(() => _engine.ConnectAsync(node, routeMode, enforceCleanNetwork: true));
             _isConnecting = false;
             SyncKillSwitchBanner();
             SetOrbVisualState("connected");

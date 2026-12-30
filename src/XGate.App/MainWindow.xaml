@@ -92,6 +92,28 @@
                 </DoubleAnimation.EasingFunction>
             </DoubleAnimation>
         </Storyboard>
+
+        <Style x:Key="PillToggleStyle" TargetType="CheckBox">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Border x:Name="Track" Width="36" Height="20" CornerRadius="10" Background="#262C38" BorderBrush="#38FFFFFF" BorderThickness="1">
+                            <Ellipse x:Name="Knob" Width="14" Height="14" Fill="#C8D0DC" HorizontalAlignment="Left" Margin="2,0,0,0"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Track" Property="Background" Value="#10A86E"/>
+                                <Setter TargetName="Track" Property="BorderBrush" Value="#5538CC92"/>
+                                <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
+                                <Setter TargetName="Knob" Property="Margin" Value="0,0,2,0"/>
+                                <Setter TargetName="Knob" Property="Fill" Value="#FFFFFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
     <Grid x:Name="RootFrameGrid" Background="{StaticResource BgCanvas}">
@@ -177,6 +199,32 @@
                                 <TextBlock Text="Diagnostics" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
                             </StackPanel>
                         </Button>
+
+                        <TextBlock Text="PROTECTION" Style="{StaticResource SectionLabel}" Margin="10,16,0,7"/>
+
+                        <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="11,9" Margin="2,0,2,0">
+                            <StackPanel>
+                                <Grid>
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
+                                        <TextBlock Text="Kill Switch (WFP)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                        <TextBlock Text="Fail-closed Global/Strict" FontSize="9.5" Foreground="{StaticResource TextMuted}"/>
+                                    </StackPanel>
+                                    <CheckBox x:Name="KillSwitchToggle" Style="{StaticResource PillToggleStyle}" HorizontalAlignment="Right" VerticalAlignment="Center" IsChecked="True"
+                                              ToolTip="Native Windows WFP Kill Switch (allows only xray.exe -> active server IP:port; blocks all other non-tunnel traffic fail-closed)"
+                                              Checked="KillSwitchToggle_Changed" Unchecked="KillSwitchToggle_Changed"/>
+                                </Grid>
+                                <Border Height="1" Background="{StaticResource BorderSubtle}" Margin="0,8,0,8"/>
+                                <Grid>
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
+                                        <TextBlock Text="Block QUIC (UDP:443)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                        <TextBlock Text="Off = HTTP/3 on UDP nodes" FontSize="9.5" Foreground="{StaticResource TextMuted}"/>
+                                    </StackPanel>
+                                    <CheckBox x:Name="BlockQuicToggle" Style="{StaticResource PillToggleStyle}" HorizontalAlignment="Right" VerticalAlignment="Center" IsChecked="True"
+                                              ToolTip="Block UDP:443 so browsers use TCP HTTP/2. Turn off for faster HTTP/3 on UDP-capable Shadowsocks-2022 nodes."
+                                              Checked="BlockQuicToggle_Changed" Unchecked="BlockQuicToggle_Changed"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
 
                     <!-- ADMIN / SYSTEM FOOTER -->

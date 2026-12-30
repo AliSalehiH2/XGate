@@ -441,9 +441,44 @@ Console.WriteLine("\n=== 8. Behavioral Hardening (GeoIP Bounds, Runtime Dir, Orb
            InLocalRanges("192.168.1.50") && InLocalRanges("198.18.0.0") && InLocalRanges("198.18.0.2") && InLocalRanges("203.0.113.5"),
         "NonTunLocalIpv4Expr covers RFC1918, CGNAT, and all physical unicast IPv4 host addresses");
 
-    // Performance constants check
-    Assert(TrueVpnEngine.TunMtu == 1420 && TrueVpnEngine.TunTcpBufferSize == "1MB",
+    // Performance constants & configurable QUIC toggle check
+    Assert(TrueVpnEngine.TunMtu == 1360 && TrueVpnEngine.TunTcpBufferSize == "2MB",
         $"Optimized Wintun performance parameters active (MTU={TrueVpnEngine.TunMtu}, TCP buffers={TrueVpnEngine.TunTcpBufferSize})");
+
+    var quicOffJson = XrayConfigBuilder.BuildJson(ssNode!, VpnRouteMode.GlobalTrueVpn, 20899, blockQuic: false);
+    Assert(!quicOffJson.Contains("\"port\": 443", StringComparison.Ordinal),
+        "XrayConfigBuilder allows UDP:443 QUIC/HTTP3 when blockQuic=false in Global mode");
+    var strictQuicJson = XrayConfigBuilder.BuildJson(ssNode!, VpnRouteMode.StrictAntiLeak, 20899, blockQuic: false);
+    Assert(strictQuicJson.Contains("\"port\": 443", StringComparison.Ordinal),
+        "XrayConfigBuilder ALWAYS blocks UDP:443 QUIC in StrictAntiLeak mode even if blockQuic=false");
+
+    // Behavioral check: Fail-closed protection preconditions MUST throw on any armed=false required protection!
+    AssertThrows<InvalidOperationException>(
+        () => TrueVpnEngine.EnforceProtectionPreconditions(ipv6LeakBlockArmed: false, killSwitchRequired: false, killSwitchArmed: false, strictRequired: false, strictArmed: false),
+        "Fail-closed: failed IPv6 leak block aborts connection");
+    AssertThrows<InvalidOperationException>(
+        () => TrueVpnEngine.EnforceProtectionPreconditions(ipv6LeakBlockArmed: true, killSwitchRequired: true, killSwitchArmed: false, strictRequired: false, strictArmed: false),
+        "Fail-closed: failed native WFP Kill Switch aborts connection when Kill Switch is required");
+    AssertThrows<InvalidOperationException>(
+        () => TrueVpnEngine.EnforceProtectionPreconditions(ipv6LeakBlockArmed: true, killSwitchRequired: true, killSwitchArmed: true, strictRequired: true, strictArmed: false),
+        "Fail-closed: failed Strict firewall rules abort connection in Strict mode");
+    TrueVpnEngine.EnforceProtectionPreconditions(ipv6LeakBlockArmed: true, killSwitchRequired: true, killSwitchArmed: true, strictRequired: true, strictArmed: true);
+    Assert(true, "Fail-closed: all preconditions armed allows protected connection");
+    TrueVpnEngine.EnforceProtectionPreconditions(ipv6LeakBlockArmed: true, killSwitchRequired: false, killSwitchArmed: false, strictRequired: false, strictArmed: false);
+    Assert(true, "Fail-closed: allows connection when optional Kill Switch is disabled and IPv6 block is armed");
+
+    // Behavioral check: Subscription redirect downgrade rejection & node count cap
+    AssertThrows<InvalidOperationException>(
+        () => SubscriptionParser.ValidateRedirectTarget(new Uri("https://example.com/sub"), new Uri("http://example.com/sub"), allowInsecureHttp: false),
+        "SubscriptionParser blocks HTTPS -> HTTP redirect downgrade");
+    SubscriptionParser.ValidateRedirectTarget(new Uri("https://example.com/a"), new Uri("https://cdn.example.com/b"), allowInsecureHttp: false);
+    Assert(true, "SubscriptionParser permits HTTPS -> HTTPS redirect");
+
+    var manyLines = string.Join("\n", Enumerable.Range(1, SubscriptionParser.MaxNodeCount + 150)
+        .Select(i => $"vless://00000000-0000-0000-0000-000000000000@198.51.100.1:{(i % 60000) + 1000}?security=tls#N{i}"));
+    var capped = SubscriptionParser.ParseSubscriptionText(manyLines);
+    Assert(capped.Count == SubscriptionParser.MaxNodeCount,
+        $"SubscriptionParser enforces MaxNodeCount cap ({SubscriptionParser.MaxNodeCount})");
 
     // Build minimal protobuf geoip.dat payloads to test IranRouteManager CIDR hijack defense
     static byte[] EncodeVarint(ulong v)
@@ -573,43 +608,31 @@ Console.WriteLine("\n=== 9. Offline ECDSA P-256 Update Signature Verification ==
         "Signature signed by unauthorized key is rejected by pinned release public key");
 }
 
-Console.WriteLine("\n=== 10. Live Windows Firewall WFP Integration Tests (Runs When Elevated / CI) ===");
+Console.WriteLine("\n=== 10. Live Windows Filtering Platform (Native BFE + Firewall) Integration Tests (Runs When Elevated / CI) ===");
 if (WindowsNetworkCleaner.IsAdministrator())
 {
     try
     {
         var ipA = IPAddress.Parse("198.51.100.10");
-        var ipB = IPAddress.Parse("203.0.113.20");
         var ipC = IPAddress.Parse("198.51.100.99");
+        // Use a real existing system binary path for AppId resolution in CI (when assets/xray.exe isn't checked in)
+        var probeAppExe = File.Exists(xrayExe) ? xrayExe : SystemTools.PowerShellExe;
 
-        // 1. Live Kill Switch creation with WFP-valid unicast LocalAddress ranges
-        Assert(WindowsNetworkCleaner.EnableKillSwitchForServers("CI-Adapter", [ipA, ipB]),
-            "LIVE WFP: EnableKillSwitchForServers created & verified all-adapter Kill Switch rule");
+        // 1. LIVE NATIVE WFP (fwpuclnt.dll): Arm Mullvad/WireGuard-style app+IP+port Kill Switch!
+        Assert(WfpKillSwitch.Enable(probeAppExe, ipA, 2053, allowUdpToServer: true),
+            "LIVE NATIVE WFP: WfpKillSwitch.Enable armed kernel BFE filters (app + active IP:port only)");
+        int count1 = WfpKillSwitch.GetActiveFilterCount();
+        Assert(count1 >= 12,
+            $"LIVE NATIVE WFP: BFE filter enumeration confirmed {count1} active XGate filters");
 
-        // 2. Read back actual Windows Firewall address filter via Get-NetFirewallAddressFilter
-        var afPsi = new ProcessStartInfo(SystemTools.PowerShellExe,
-            "-NoProfile -NonInteractive -Command \"$af = Get-NetFirewallRule -Name 'XGate-KillSwitch-Block-Out' | Get-NetFirewallAddressFilter; Write-Output ('LOCAL=' + ($af.LocalAddress -join ',')); Write-Output ('REMOTE=' + ($af.RemoteAddress -join ','))\"")
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true
-        };
-        using (var p = Process.Start(afPsi)!)
-        {
-            var afOut = p.StandardOutput.ReadToEnd();
-            p.WaitForExit(10_000);
-            Assert(p.ExitCode == 0 && afOut.Contains("1.0.0.0-126.255.255.255", StringComparison.Ordinal) &&
-                   afOut.Contains("198.18.0.2-223.255.255.255", StringComparison.Ordinal) &&
-                   !afOut.Contains("198.51.100.10", StringComparison.Ordinal),
-                "LIVE WFP: Get-NetFirewallAddressFilter confirmed LocalAddress & RemoteAddress exclusion");
-        }
+        // 2. LIVE NATIVE WFP: Atomic transaction swap to a new server IP:port (zero millisecond switch gap!)
+        Assert(WfpKillSwitch.Enable(probeAppExe, ipC, 443, allowUdpToServer: false),
+            "LIVE NATIVE WFP: Atomic kernel transaction server switch succeeded with zero gap");
+        int count2 = WfpKillSwitch.GetActiveFilterCount();
+        Assert(count2 == count1 - 1,
+            $"LIVE NATIVE WFP: Old filters replaced atomically ({count1} -> {count2} filters when UDP disabled)");
 
-        // 3. Atomic in-place Set-NetFirewallRule update (zero delete-then-recreate gap!)
-        Assert(WindowsNetworkCleaner.EnableKillSwitchForServers("CI-Adapter", [ipC]),
-            "LIVE WFP: Atomic in-place Kill Switch update (Set-NetFirewallRule) succeeded");
-
-        // 4. Live IPv6 leak-block + Strict firewall rules + unified InspectProtectionLocks()
+        // 3. Live IPv6 leak-block + Strict firewall rules + unified InspectProtectionLocks()
         Assert(WindowsNetworkCleaner.EnableIpv6LeakBlock(),
             "LIVE WFP: EnableIpv6LeakBlock armed 2000::/3 rule");
         Assert(WindowsNetworkCleaner.ApplyStrictFirewallRules(),
@@ -617,7 +640,7 @@ if (WindowsNetworkCleaner.IsAdministrator())
 
         var locks = WindowsNetworkCleaner.InspectProtectionLocks();
         Assert(locks.KillSwitchActive && locks.Ipv6BlockActive && locks.StrictRulesActive,
-            "LIVE WFP: InspectProtectionLocks detected KillSwitch + IPv6 + Strict rules accurately");
+            "LIVE WFP: InspectProtectionLocks detected Native WFP KillSwitch + IPv6 + Strict rules accurately");
     }
     finally
     {
@@ -627,12 +650,12 @@ if (WindowsNetworkCleaner.IsAdministrator())
     }
 
     var afterLocks = WindowsNetworkCleaner.InspectProtectionLocks();
-    Assert(!afterLocks.KillSwitchActive && !afterLocks.Ipv6BlockActive && !afterLocks.StrictRulesActive,
-        "LIVE WFP: All test firewall rules cleanly removed after integration test");
+    Assert(!afterLocks.KillSwitchActive && !WfpKillSwitch.HasActiveFilters() && !afterLocks.Ipv6BlockActive && !afterLocks.StrictRulesActive,
+        "LIVE WFP: All native BFE + firewall rules cleanly removed after integration test");
 }
 else
 {
-    Console.WriteLine("  [INFO] Not running elevated locally — live Windows Firewall WFP tests execute automatically in elevated CI (windows-latest).");
+    Console.WriteLine("  [INFO] Not running elevated locally — live Native WFP BFE + Firewall tests execute automatically in elevated CI (windows-latest).");
 }
 
 Console.WriteLine($"\nALL {passed} OFFLINE SECURITY & COMPATIBILITY TESTS PASSED!");

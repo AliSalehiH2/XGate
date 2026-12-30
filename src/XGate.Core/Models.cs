@@ -93,4 +93,5 @@ public sealed class AppState
     public string? SelectedNodeId { get; set; }
     public VpnRouteMode RouteMode { get; set; } = VpnRouteMode.GlobalTrueVpn;
     public bool KillSwitchEnabled { get; set; } = true;
+    public bool BlockQuic { get; set; } = true;
 }

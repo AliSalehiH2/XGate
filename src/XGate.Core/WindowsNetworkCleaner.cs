@@ -261,8 +261,9 @@ public static class WindowsNetworkCleaner
         }
     }
 
-    private static void RestoreBag(Dictionary<string, RegistryValueBackup> bag, RegistryKey root)
+    private static List<string> RestoreBagVerified(Dictionary<string, RegistryValueBackup> bag, RegistryKey root, string hiveLabel)
     {
+        var failures = new List<string>();
         foreach (var (id, entry) in bag)
         {
             int sep = id.LastIndexOf('|');
@@ -275,36 +276,75 @@ public static class WindowsNetworkCleaner
                 {
                     using var k = root.OpenSubKey(subKey, writable: true);
                     k?.DeleteValue(valueName, throwOnMissingValue: false);
+                    using var verifyKey = root.OpenSubKey(subKey, writable: false);
+                    if (verifyKey?.GetValue(valueName) != null)
+                        failures.Add($"{hiveLabel}\\{subKey}|{valueName} (still exists)");
                 }
                 else
                 {
                     using var k = root.CreateSubKey(subKey);
-                    if (k == null) continue;
+                    if (k == null)
+                    {
+                        failures.Add($"{hiveLabel}\\{subKey}|{valueName} (cannot open key)");
+                        continue;
+                    }
                     if (entry.DwordValue.HasValue && string.Equals(entry.Kind, nameof(RegistryValueKind.DWord), StringComparison.OrdinalIgnoreCase))
+                    {
                         k.SetValue(valueName, entry.DwordValue.Value, RegistryValueKind.DWord);
+                        var rb = k.GetValue(valueName);
+                        if (rb == null || Convert.ToInt32(rb, CultureInfo.InvariantCulture) != entry.DwordValue.Value)
+                            failures.Add($"{hiveLabel}\\{subKey}|{valueName} (DWORD mismatch)");
+                    }
                     else if (!string.IsNullOrEmpty(entry.Base64BinaryValue) && string.Equals(entry.Kind, nameof(RegistryValueKind.Binary), StringComparison.OrdinalIgnoreCase))
-                        k.SetValue(valueName, Convert.FromBase64String(entry.Base64BinaryValue), RegistryValueKind.Binary);
+                    {
+                        var expectedBytes = Convert.FromBase64String(entry.Base64BinaryValue);
+                        k.SetValue(valueName, expectedBytes, RegistryValueKind.Binary);
+                        var rb = k.GetValue(valueName) as byte[];
+                        if (rb == null || !rb.SequenceEqual(expectedBytes))
+                            failures.Add($"{hiveLabel}\\{subKey}|{valueName} (Binary mismatch)");
+                    }
                     else if (entry.StringValue != null)
+                    {
                         k.SetValue(valueName, entry.StringValue, RegistryValueKind.String);
+                        var rb = k.GetValue(valueName, null, RegistryValueOptions.DoNotExpandEnvironmentNames)?.ToString();
+                        if (!string.Equals(rb, entry.StringValue, StringComparison.Ordinal))
+                            failures.Add($"{hiveLabel}\\{subKey}|{valueName} (String mismatch)");
+                    }
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                failures.Add($"{hiveLabel}\\{subKey}|{valueName} ({ex.Message})");
+            }
         }
+        return failures;
     }
 
-    public static void RestoreNetworkBackup(Action<string>? log = null, string? path = null)
+    /// <summary>
+    /// Restores pre-XGate Windows network settings and verifies every registry value via read-back.
+    /// Retains network-backup.json if any restoration fails so the user can retry without losing their baseline.
+    /// Returns true only when all restorations succeeded (or no backup existed).
+    /// </summary>
+    public static bool RestoreNetworkBackup(Action<string>? log = null, string? path = null)
     {
         var file = path ?? BackupFilePath;
-        if (!File.Exists(file)) return;
+        if (!File.Exists(file)) return true;
 
         try
         {
             var backup = JsonSerializer.Deserialize<WindowsNetworkBackup>(File.ReadAllText(file));
+            var failures = new List<string>();
             if (backup != null)
             {
-                RestoreBag(backup.HkcuValues, Registry.CurrentUser);
+                failures.AddRange(RestoreBagVerified(backup.HkcuValues, Registry.CurrentUser, "HKCU"));
                 if (IsAdministrator())
-                    RestoreBag(backup.HklmValues, Registry.LocalMachine);
+                {
+                    failures.AddRange(RestoreBagVerified(backup.HklmValues, Registry.LocalMachine, "HKLM"));
+                }
+                else if (backup.HklmValues.Count > 0)
+                {
+                    failures.Add("HKLM settings require Administrator privileges to restore");
+                }
 
                 if (backup.ProxyModified)
                 {
@@ -321,24 +361,42 @@ public static class WindowsNetworkCleaner
                     if (!string.IsNullOrWhiteSpace(backup.Ipv6BindingAlias) && backup.Ipv6WasEnabled == true)
                     {
                         var esc = backup.Ipv6BindingAlias.Replace("'", "''");
-                        RunHiddenSync("powershell.exe",
-                            $"-NoProfile -NonInteractive -Command \"Enable-NetAdapterBinding -Name '{esc}' -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue\"");
+                        var (rc, outTxt) = RunHiddenSyncWithResult("powershell.exe",
+                            $"-NoProfile -NonInteractive -Command \"Enable-NetAdapterBinding -Name '{esc}' -ComponentID ms_tcpip6 -ErrorAction Stop\"");
+                        if (rc != 0) failures.Add($"IPv6 binding ({outTxt.Trim()})");
                     }
                     if (!string.IsNullOrWhiteSpace(backup.TeredoOriginalState))
-                        RunHiddenSync("netsh.exe", $"interface teredo set state {NormalizeNetshTransitionState(backup.TeredoOriginalState)}");
+                    {
+                        var (rc, _) = RunHiddenSyncWithResult("netsh.exe", $"interface teredo set state {NormalizeNetshTransitionState(backup.TeredoOriginalState)}");
+                        if (rc != 0) failures.Add("Teredo state");
+                    }
                     if (!string.IsNullOrWhiteSpace(backup.IsatapOriginalState))
-                        RunHiddenSync("netsh.exe", $"interface isatap set state {NormalizeNetshTransitionState(backup.IsatapOriginalState)}");
+                    {
+                        var (rc, _) = RunHiddenSyncWithResult("netsh.exe", $"interface isatap set state {NormalizeNetshTransitionState(backup.IsatapOriginalState)}");
+                        if (rc != 0) failures.Add("ISATAP state");
+                    }
                     if (!string.IsNullOrWhiteSpace(backup.SixToFourOriginalState))
-                        RunHiddenSync("netsh.exe", $"interface 6to4 set state {NormalizeNetshTransitionState(backup.SixToFourOriginalState)}");
+                    {
+                        var (rc, _) = RunHiddenSyncWithResult("netsh.exe", $"interface 6to4 set state {NormalizeNetshTransitionState(backup.SixToFourOriginalState)}");
+                        if (rc != 0) failures.Add("6to4 state");
+                    }
                 }
             }
 
+            if (failures.Count > 0)
+            {
+                log?.Invoke($"[Clean] Partial restore — retained '{file}' for retry. Failed items: {string.Join("; ", failures)}");
+                return false;
+            }
+
             try { File.Delete(file); } catch { }
-            log?.Invoke("[Clean] Restored original Windows WinINet, WinHTTP, IPv6 transition & browser settings from pre-XGate backup.");
+            log?.Invoke("[Clean] Verified & restored original Windows WinINet, WinHTTP, IPv6 transition & browser settings from pre-XGate backup.");
+            return true;
         }
         catch (Exception ex)
         {
-            log?.Invoke($"[Clean] Backup restore warning: {ex.Message}");
+            log?.Invoke($"[Clean] Backup restore failed (retained '{file}'): {ex.Message}");
+            return false;
         }
     }
 
@@ -592,11 +650,11 @@ public static class WindowsNetworkCleaner
         return false;
     }
 
-    public static bool HasActiveKillSwitchRule() => InspectProtectionLocks().KillSwitchActive;
+    public static bool HasActiveKillSwitchRule() => WfpKillSwitch.HasActiveFilters() || InspectProtectionLocks().KillSwitchActive;
 
     /// <summary>
-    /// Inspects ALL XGate firewall locks (Kill Switch, IPv6 block, Strict DNS/STUN rules) and
-    /// pre-change network backup state in a single fast PowerShell query.
+    /// Inspects ALL XGate firewall locks (Native WFP Kill Switch, legacy Windows Firewall Kill Switch,
+    /// IPv6 block, Strict DNS/STUN rules) and pre-change network backup state.
     /// </summary>
     public static ProtectionLockState InspectProtectionLocks()
     {
@@ -605,23 +663,26 @@ public static class WindowsNetworkCleaner
         if (!IsAdministrator())
             return new ProtectionLockState(false, false, false, hasBackup);
 
+        bool wfpKs = WfpKillSwitch.HasActiveFilters();
+
         string ps =
             $"$names = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.Enabled -eq 'True' -and ($_.Name -like 'XGate-*' -or $_.DisplayName -eq '{Ipv6BlockFwRule}') }} | ForEach-Object {{ $_.Name }}); " +
             $"$names -join ','";
         var (rc, output) = RunHiddenSyncWithResult("powershell.exe", $"-NoProfile -NonInteractive -Command \"{ps}\"", timeoutMs: 7000);
         if (rc != 0)
-            return new ProtectionLockState(false, false, false, hasBackup);
+            return new ProtectionLockState(wfpKs, false, false, hasBackup);
 
         var tokens = output.Split([',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        bool ks = tokens.Any(t => t.Equals($"{KillSwitchFwPrefix}Block-Out", StringComparison.OrdinalIgnoreCase));
+        bool legacyKs = tokens.Any(t => t.Equals($"{KillSwitchFwPrefix}Block-Out", StringComparison.OrdinalIgnoreCase));
         bool v6 = tokens.Any(t => t.Equals(Ipv6BlockFwRule, StringComparison.OrdinalIgnoreCase));
         bool strict = tokens.Any(t => t.StartsWith(StrictFwPrefix, StringComparison.OrdinalIgnoreCase));
-        return new ProtectionLockState(ks, v6, strict, hasBackup);
+        return new ProtectionLockState(wfpKs || legacyKs, v6, strict, hasBackup);
     }
 
-    public static void RemoveKillSwitch()
+    public static void RemoveKillSwitch(Action<string>? log = null)
     {
         if (!IsAdministrator()) return;
+        WfpKillSwitch.Remove(log);
         RunHiddenSync("powershell.exe",
             $"-NoProfile -NonInteractive -Command \"Get-NetFirewallRule -Name '{KillSwitchFwPrefix}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue\"",
             timeoutMs: 6000);
@@ -681,9 +742,9 @@ public static class WindowsNetworkCleaner
 
     // ==================== Strict Privacy Locks (Backed Up & Reversible) ====================
 
-    public static void EnableStrictPrivacyLocks(string physicalAlias, Action<string>? log = null)
+    public static bool EnableStrictPrivacyLocks(string physicalAlias, Action<string>? log = null)
     {
-        if (!IsAdministrator()) return;
+        if (!IsAdministrator()) return false;
 
         var backup = LoadOrCreateBackup();
         SnapshotStrictKeys(backup);
@@ -716,10 +777,16 @@ public static class WindowsNetworkCleaner
         ApplyBrowserAntiLeakPolicies(enable: true, snapshotBackup: false);
 
         // 4. Batched single PowerShell call: disable IPv6 binding on active physical NIC + arm/update atomic all-adapter Strict firewall rules!
-        ApplyStrictFirewallRules(physicalAlias, disableIpv6OnAlias: true, log: log);
+        bool fwOk = ApplyStrictFirewallRules(physicalAlias, disableIpv6OnAlias: true, log: log);
+        if (!fwOk)
+        {
+            log?.Invoke($"[Strict] ERROR: Strict firewall rules failed to arm on '{physicalAlias}' — failing closed!");
+            return false;
+        }
 
         RunHiddenSync("ipconfig.exe", "/flushdns");
-        log?.Invoke($"[Strict] Anti-Leak Lock enabled on '{physicalAlias}' (original settings backed up for exact restore).");
+        log?.Invoke($"[Strict] Anti-Leak Lock verified & enabled on '{physicalAlias}' (original settings backed up for exact restore).");
+        return true;
     }
 
     /// <summary>

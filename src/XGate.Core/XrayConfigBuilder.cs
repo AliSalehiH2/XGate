@@ -12,7 +12,8 @@ public static class XrayConfigBuilder
         VpnRouteMode routeMode,
         int socksPort = LocalSocksPort,
         string? physicalInterfaceAlias = null,
-        string? resolvedServerIp = null)
+        string? resolvedServerIp = null,
+        bool blockQuic = true)
     {
         var proxyOutbound = BuildProxyOutbound(node, physicalInterfaceAlias, resolvedServerIp);
 
@@ -91,16 +92,19 @@ public static class XrayConfigBuilder
             ["ip"] = new JsonArray { "1.1.1.1/32", "1.0.0.1/32", "8.8.8.8/32", "8.8.4.4/32" },
             ["outboundTag"] = "proxy"
         });
-        // Block QUIC (UDP:443) so Chrome/Edge/Brave immediately fall back to clean HTTP/2 over TCP inside the tunnel.
-        // Prevents Gemini / YouTube / Google hanging and QUIC geo-mismatch errors over VLESS/Reality TCP!
-        routingRules.Add(new JsonObject
+        // Optionally block QUIC (UDP:443) so browsers fall back to TCP HTTP/2 inside the tunnel
+        // (always blocked in StrictAntiLeak; configurable in Global & Bypass IR for HTTP/3 speed).
+        if (blockQuic || routeMode == VpnRouteMode.StrictAntiLeak)
         {
-            ["type"] = "field",
-            ["inboundTag"] = new JsonArray { "socks-in" },
-            ["network"] = "udp",
-            ["port"] = 443,
-            ["outboundTag"] = "block"
-        });
+            routingRules.Add(new JsonObject
+            {
+                ["type"] = "field",
+                ["inboundTag"] = new JsonArray { "socks-in" },
+                ["network"] = "udp",
+                ["port"] = 443,
+                ["outboundTag"] = "block"
+            });
+        }
         routingRules.Add(new JsonObject
         {
             ["type"] = "field",

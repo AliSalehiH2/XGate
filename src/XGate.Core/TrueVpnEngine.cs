@@ -21,8 +21,8 @@ public enum OrbPrimaryAction
 public sealed class TrueVpnEngine : IDisposable
 {
     public const string TunInterfaceName = "XGate-VPN";
-    public const int TunMtu = 1420;
-    public const string TunTcpBufferSize = "1MB";
+    public const int TunMtu = 1360;
+    public const string TunTcpBufferSize = "2MB";
     private const string TunLocalIp = "198.18.0.1";
     private const string TunGatewayIp = "198.18.0.2";
     private const string TunMask = "255.255.255.252";
@@ -51,6 +51,7 @@ public sealed class TrueVpnEngine : IDisposable
     public bool IsConnected { get; private set; }
     public bool IsReconnecting { get; private set; }
     public bool KillSwitchEnabled { get; set; } = true;
+    public bool BlockQuic { get; set; } = true;
     public bool IsKillSwitchActive => _killSwitchActive;
     public int ReconnectCount { get; private set; }
     public ServerNode? ActiveNode { get; private set; }
@@ -102,6 +103,25 @@ public sealed class TrueVpnEngine : IDisposable
         keepKillSwitchLocked
             ? (EngineState.ConnectionLost, "Switch Failed · Kill Switch Active (Tap orb to reconnect or click Release Kill Switch)")
             : (EngineState.Disconnected, "Disconnected");
+
+    /// <summary>
+    /// Enforces fail-closed protection preconditions before XGate may enter a Connected state.
+    /// Throws an explicit InvalidOperationException if any required firewall/leak-block mechanism failed to arm.
+    /// </summary>
+    public static void EnforceProtectionPreconditions(
+        bool ipv6LeakBlockArmed,
+        bool killSwitchRequired,
+        bool killSwitchArmed,
+        bool strictRequired,
+        bool strictArmed)
+    {
+        if (!ipv6LeakBlockArmed)
+            throw new InvalidOperationException("Protection failed: outbound IPv6 leak-block rule could not be armed. Connection aborted fail-closed.");
+        if (killSwitchRequired && !killSwitchArmed)
+            throw new InvalidOperationException("Protection failed: native WFP Kill Switch could not be armed. Connection aborted fail-closed.");
+        if (strictRequired && !strictArmed)
+            throw new InvalidOperationException("Protection failed: Strict Anti-Leak firewall rules could not be armed. Connection aborted fail-closed.");
+    }
 
     /// <summary>
     /// Returns true if the node transmits traffic without transport encryption (security=none).
@@ -199,8 +219,8 @@ public sealed class TrueVpnEngine : IDisposable
         await _opLock.WaitAsync();
         try
         {
-            // Seamless server/mode switch: keep Kill Switch, IPv6 block, and Strict backup intact during switch!
-            bool switchingProtected = (IsConnected || _killSwitchActive) && routeMode != VpnRouteMode.BypassIran;
+            // Seamless server/mode switch: keep Kill Switch, IPv6 block, and Strict backup intact during switch when Kill Switch is enabled!
+            bool switchingProtected = (IsConnected || _killSwitchActive) && routeMode != VpnRouteMode.BypassIran && KillSwitchEnabled;
             bool preserveStrictAcrossSwitch = switchingProtected && routeMode == VpnRouteMode.StrictAntiLeak;
             await ConnectCoreAsync(
                 node,
@@ -273,23 +293,14 @@ public sealed class TrueVpnEngine : IDisposable
                 throw new InvalidOperationException($"ISP DNS poisoned '{node.Host}' -> {serverIp}. Open Diagnostics or switch to a numeric IP node.");
             Log($"[Route] Physical uplink '{uplink.Alias}' (if={uplink.IfIndex}, ip={uplink.LocalIpv4}, gw={uplink.Gateway}) -> Server {serverIp} ({resolvedIps.Count} A-record(s))");
 
-            // Collect all allowed VPN endpoint IPv4s (all A records of active server + any numeric IPv4s of user's other configured nodes so Test Pings work!)
-            var allowedIps = new List<IPAddress>(resolvedIps);
-            if (extraAllowedHosts != null)
-            {
-                foreach (var h in extraAllowedHosts)
-                {
-                    if (IPAddress.TryParse(h?.Trim(), out var ip) && ip.AddressFamily == AddressFamily.InterNetwork && !NetworkDoctor.IsIranSinkholeIp(ip))
-                        allowedIps.Add(ip);
-                }
-            }
-            _activeAllowedServerIps = allowedIps.Distinct().ToList();
+            // Collect resolved A-records for this active node only (never punch broad exceptions for unrelated nodes!)
+            _activeAllowedServerIps = resolvedIps.Distinct().ToList();
 
             // 3. Build & validate Xray config pinned to exact resolvedServerIp (prevents CDN/DNS drift vs Kill Switch!)
             //    Store active-xray.json inside Admin-only no-user-read ProgramData\XGate\runtime\ so non-admin processes cannot read passwords!
             var activeXrayExe = CoreUpdater.ResolveActiveXrayExe(_assetDir);
             var activeTunExe = CoreUpdater.ResolveActiveTun2SocksExe(_assetDir);
-            var cfgJson = XrayConfigBuilder.BuildJson(node, routeMode, XrayConfigBuilder.LocalSocksPort, uplink.Alias, resolvedServerIp: serverIp);
+            var cfgJson = XrayConfigBuilder.BuildJson(node, routeMode, XrayConfigBuilder.LocalSocksPort, uplink.Alias, resolvedServerIp: serverIp, blockQuic: BlockQuic);
             var runtimeDir = WindowsNetworkCleaner.IsAdministrator()
                 ? CoreUpdater.EnsureAdminOnlyDirectory(
                     Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "XGate", "runtime"))
@@ -403,8 +414,9 @@ public sealed class TrueVpnEngine : IDisposable
             await RunCmdAsync("netsh.exe", $"interface ip add dns name=\"{TunInterfaceName}\" 8.8.8.8 index=2 validate=no");
             await RunCmdAsync("netsh.exe", $"interface ipv4 set interface \"{TunInterfaceName}\" metric=1");
 
-            // Block outbound global IPv6 in ALL route modes (prevents IPv6 leaks outside the IPv4 Wintun tunnel!)
-            WindowsNetworkCleaner.EnableIpv6LeakBlock(Log);
+            // Block outbound global IPv6 in ALL route modes (FAIL-CLOSED precondition!)
+            bool ipv6Ok = WindowsNetworkCleaner.EnableIpv6LeakBlock(Log);
+            EnforceProtectionPreconditions(ipv6LeakBlockArmed: ipv6Ok, killSwitchRequired: false, killSwitchArmed: false, strictRequired: false, strictArmed: false);
 
             // Belt-and-suspenders /32 physical bypass route for the VPN server IP
             _bypassServerIp = serverIp;
@@ -416,29 +428,50 @@ public sealed class TrueVpnEngine : IDisposable
             await RunRouteAddSafeAsync($"0.0.0.0 mask 128.0.0.0 {TunGatewayIp} metric 1 if {tunIfIdx}");
             await RunRouteAddSafeAsync($"128.0.0.0 mask 128.0.0.0 {TunGatewayIp} metric 1 if {tunIfIdx}");
 
+            bool needKillSwitch = routeMode != VpnRouteMode.BypassIran && KillSwitchEnabled;
             if (routeMode == VpnRouteMode.BypassIran)
             {
                 StatusChanged?.Invoke("Applying direct Iran bypass routes…");
                 var geoIpPath = Path.Combine(geoDir, "geoip.dat");
                 IranRouteManager.InstallRoutes(geoIpPath, uplink.IfIndex, uplink.Gateway, serverIp, Log);
-                WindowsNetworkCleaner.RemoveKillSwitch();
+                WindowsNetworkCleaner.RemoveKillSwitch(Log);
                 _killSwitchActive = false;
             }
-            else if (KillSwitchEnabled)
+            else if (needKillSwitch)
             {
-                // Global & Strict modes: arm & VERIFY physical-NIC Kill Switch (never falsely claim armed if rule fails!)
-                _killSwitchActive = WindowsNetworkCleaner.EnableKillSwitchForServers(uplink.Alias, _activeAllowedServerIps, Log);
+                // Global & Strict modes: arm & VERIFY native WFP Kill Switch (ONLY active xray.exe -> active server IP:port)
+                bool allowUdp = node.Protocol == ProxyProtocol.Shadowsocks || !BlockQuic;
+                _killSwitchActive = WfpKillSwitch.Enable(
+                    activeXrayExe,
+                    resolvedIps[0],
+                    node.Port,
+                    allowUdpToServer: allowUdp,
+                    tunLocalIpv4: TunLocalIp,
+                    log: Log);
+                EnforceProtectionPreconditions(
+                    ipv6LeakBlockArmed: ipv6Ok,
+                    killSwitchRequired: true,
+                    killSwitchArmed: _killSwitchActive,
+                    strictRequired: false,
+                    strictArmed: false);
             }
             else
             {
-                WindowsNetworkCleaner.RemoveKillSwitch();
+                WindowsNetworkCleaner.RemoveKillSwitch(Log);
                 _killSwitchActive = false;
             }
 
-            if (routeMode == VpnRouteMode.StrictAntiLeak)
+            bool needStrict = routeMode == VpnRouteMode.StrictAntiLeak;
+            if (needStrict)
             {
-                WindowsNetworkCleaner.EnableStrictPrivacyLocks(uplink.Alias, Log);
-                _strictLockedAlias = uplink.Alias;
+                bool strictOk = WindowsNetworkCleaner.EnableStrictPrivacyLocks(uplink.Alias, Log);
+                if (strictOk) _strictLockedAlias = uplink.Alias;
+                EnforceProtectionPreconditions(
+                    ipv6LeakBlockArmed: ipv6Ok,
+                    killSwitchRequired: needKillSwitch,
+                    killSwitchArmed: _killSwitchActive,
+                    strictRequired: true,
+                    strictArmed: strictOk);
             }
             else
             {
@@ -689,7 +722,7 @@ public sealed class TrueVpnEngine : IDisposable
 
         if (releaseKillSwitch)
         {
-            WindowsNetworkCleaner.RemoveKillSwitch();
+            WindowsNetworkCleaner.RemoveKillSwitch(Log);
             WindowsNetworkCleaner.RemoveIpv6LeakBlock();
             _killSwitchActive = false;
         }

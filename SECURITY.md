@@ -25,10 +25,21 @@ Once installed, **in-app updates (delta patches and full installers) are cryptog
 - Upstream core binaries (`xray.exe`, `tun2socks.exe`) are **never** downloaded or replaced automatically in the background; they only update when you explicitly click **Check Updates** (and are SHA-256 verified into Admin-locked `%ProgramData%\XGate\core`).
 
 ## 3. Privilege Boundary & Leak Protection
-- **Strict TLS everywhere:** Zero `RemoteCertificateValidationCallback` / `trustAll` bypasses anywhere in the codebase (enforced by CI). Plain `http://` subscription URLs are rejected by default.
+- **Strict TLS everywhere:** Zero `RemoteCertificateValidationCallback` / `trustAll` bypasses anywhere in the codebase (enforced by CI). Plain `http://` subscription URLs and `HTTPS -> HTTP` redirect downgrades are rejected by default, with a 5 MB response cap and 2,000-node cap.
+- **Native WFP Kill Switch (`fwpuclnt.dll`) + Fail-Closed Enforcement:** Uses a dedicated high-priority persistent Windows Filtering Platform sublayer (Mullvad/WireGuard pattern) updated inside an atomic kernel transaction. Permits **only** the active `xray.exe` binary (`FWPM_CONDITION_ALE_APP_ID`) to reach **only** the active VPN server's IP and port, plus Wintun (`198.18.0.1`), loopback, LAN, and DHCP — blocking all other IPv4 and IPv6 traffic across all adapters. If IPv6 blocking, the native WFP Kill Switch (when enabled), or Strict firewall rules fail to arm, XGate **aborts the connection fail-closed**.
 - **Admin-locked directories:** Runtime configs (`%ProgramData%\XGate\runtime`), core binaries (`%ProgramData%\XGate\core`), geo data (`%ProgramData%\XGate\geo`), and staged updates (`%ProgramData%\XGate\patch_stage`, `updates`) enforce `BUILTIN\Administrators` ownership, disabled inheritance, anti-symlink/reparse checks, and no non-admin write permissions.
-- **All-adapter atomic Kill Switch:** Scoped by WFP-valid unicast IPv4 `-LocalAddress` ranges (excluding Wintun `198.18.0.1` and loopback `127.0.0.0/8`) and updated in-place via `Set-NetFirewallRule` (no delete-then-recreate gap). Leftover Kill Switch locks from a previous crash remain armed until you reconnect or explicitly click **Release Kill Switch**.
+- **Verified network restore:** Windows settings restored from `network-backup.json` are read back and verified; if any restoration fails, the backup file is retained so you can retry.
 - **Encrypted local state:** Subscription URLs and server credentials in `state.json` are encrypted at rest with Windows DPAPI (`CurrentUser`).
 
-## 4. Reporting a Vulnerability
+## 4. Network & Privacy Transparency
+XGate contains zero analytics SDKs or telemetry. Operational network requests made by the client:
+- **GitHub Releases (`github.com` / `api.github.com`):** App update checks, optional manual Xray/tun2socks core updates, and 7-day Iran Geo rule refreshes (`Chocolate4U/Iran-v2ray-rules` + `cdn.jsdelivr.net` fallback).
+- **Your subscription provider:** Only when you click **Sync** or import a URL.
+- **Tunnel health & diagnostics (`api.ipify.org`, `www.gstatic.com/generate_204`, `gemini.google.com`):** Used inside the tunnel on connect / diagnostics to verify exit IP and reachability.
+- **DNS behavior:**
+  - *Initial server hostname lookup:* If your node uses a domain name (not a numeric IP), Windows DNS resolves it once before the tunnel starts.
+  - *Global & Strict modes:* DNS is routed over encrypted DoH (`1.1.1.1` / `8.8.8.8`) through the tunnel.
+  - *Bypass Iran mode:* Domestic `.ir` / `geoip:ir` queries intentionally use the domestic resolver (`217.218.155.155`) for local CDN speed — this is a split-routing convenience mode, not full local-ISP privacy.
+
+## 5. Reporting a Vulnerability
 Please open a GitHub Security Advisory or issue on `AliSalehiH2/XGate` with reproduction steps.
