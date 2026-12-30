@@ -74,23 +74,15 @@ public static class CoreUpdater
         var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
         var usersSid = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
 
+        bool wasPreCreatedByNonAdmin = false;
         if (Directory.Exists(dir))
         {
             var existing = new DirectoryInfo(dir);
             if ((existing.Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new UnauthorizedAccessException($"Refusing to use symlink/reparse point directory: {dir}");
 
-            // If a non-admin pre-created this directory, refuse/wipe any untrusted contents before taking ownership!
             var curOwner = existing.GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
-            if (curOwner != null && !IsTrustedAdminSid(curOwner))
-            {
-                try
-                {
-                    foreach (var f in Directory.GetFiles(dir))
-                        SafeDelete(f);
-                }
-                catch { }
-            }
+            wasPreCreatedByNonAdmin = curOwner != null && !IsTrustedAdminSid(curOwner);
         }
         else
         {
@@ -101,6 +93,7 @@ public static class CoreUpdater
         if ((di.Attributes & FileAttributes.ReparsePoint) != 0)
             throw new UnauthorizedAccessException($"Refusing to use symlink/reparse point directory: {dir}");
 
+        // Lock Owner + DACL FIRST to close any TOCTOU window before inspecting/purging untrusted contents!
         var sec = new DirectorySecurity();
         sec.SetOwner(adminSid);
         sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
@@ -114,6 +107,43 @@ public static class CoreUpdater
         }
 
         di.SetAccessControl(sec);
+
+        // Now that non-admins can no longer write into dir, purge any non-admin-owned files or child reparse points!
+        try
+        {
+            foreach (var entry in di.EnumerateFileSystemInfos())
+            {
+                bool isReparse = (entry.Attributes & FileAttributes.ReparsePoint) != 0;
+                bool untrustedOwner = wasPreCreatedByNonAdmin;
+                if (!untrustedOwner)
+                {
+                    try
+                    {
+                        var owner = entry is DirectoryInfo subDi
+                            ? subDi.GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier
+                            : ((FileInfo)entry).GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+                        untrustedOwner = owner != null && !IsTrustedAdminSid(owner);
+                    }
+                    catch
+                    {
+                        untrustedOwner = true;
+                    }
+                }
+                if (isReparse || untrustedOwner)
+                {
+                    if (entry is DirectoryInfo subDir)
+                    {
+                        if (isReparse) subDir.Delete(recursive: false);
+                        else subDir.Delete(recursive: true);
+                    }
+                    else
+                    {
+                        SafeDelete(entry.FullName);
+                    }
+                }
+            }
+        }
+        catch { }
     }
 
     private static bool IsTrustedAdminSid(SecurityIdentifier? sid)

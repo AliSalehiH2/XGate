@@ -6,6 +6,13 @@ using System.Net.Sockets;
 
 namespace XGate.Core;
 
+public enum OrbPrimaryAction
+{
+    Connect,
+    Disconnect,
+    ReconnectUnderKillSwitch
+}
+
 /// <summary>
 /// True OS-Level VPN Engine powered by Xray-core + tun2socks v2.7 + Wintun.
 /// Completely independent of Windows Internet Settings (WinINet System Proxy),
@@ -14,6 +21,8 @@ namespace XGate.Core;
 public sealed class TrueVpnEngine : IDisposable
 {
     public const string TunInterfaceName = "XGate-VPN";
+    public const int TunMtu = 1420;
+    public const string TunTcpBufferSize = "1MB";
     private const string TunLocalIp = "198.18.0.1";
     private const string TunGatewayIp = "198.18.0.2";
     private const string TunMask = "255.255.255.252";
@@ -68,29 +77,97 @@ public sealed class TrueVpnEngine : IDisposable
         _dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XGate");
         Directory.CreateDirectory(_dataDir);
 
-        CleanupOrphanXGateProcesses();
-        CleanupStaleRoutes();
-        // Do NOT synchronously run PowerShell or silently unlock a leftover Kill Switch on startup!
-        // Prior Kill Switch state is inspected asynchronously after the window opens.
-        Log("[Engine] XGate True-VPN initialized (Admin Wintun, strict TLS, zero startup proxy clobbering).");
+        // Keep constructor instantaneous on the UI thread (zero route.exe / powershell.exe spawns here).
+        // Orphan process cleanup, stale route cleanup, and prior crash-lock inspection run asynchronously in InitializeStartupAsync().
+        Log("[Engine] XGate True-VPN initialized (Admin Wintun, strict TLS, non-blocking startup).");
     }
 
     /// <summary>
-    /// Asynchronously checks if a Kill Switch firewall rule remained locked from a previous session/crash.
-    /// Keeps it locked so traffic cannot leak until the user explicitly connects or releases it.
+    /// Deterministic action resolver for the main Connect/Disconnect Orb.
+    /// When the Kill Switch is armed while disconnected, tapping the orb ALWAYS reconnects
+    /// (keeping traffic locked) — NEVER silently releases the Kill Switch.
     /// </summary>
-    public async Task<bool> CheckAndAdoptPriorKillSwitchAsync()
+    public static OrbPrimaryAction ResolveOrbAction(bool isConnected, bool isReconnecting, bool isKillSwitchActive)
     {
-        if (!WindowsNetworkCleaner.IsAdministrator()) return false;
-        bool active = await Task.Run(WindowsNetworkCleaner.HasActiveKillSwitchRule);
-        if (active && !IsConnected)
+        if (isConnected || isReconnecting) return OrbPrimaryAction.Disconnect;
+        if (isKillSwitchActive) return OrbPrimaryAction.ReconnectUnderKillSwitch;
+        return OrbPrimaryAction.Connect;
+    }
+
+    /// <summary>
+    /// Deterministic engine state transition when a connect/switch attempt fails.
+    /// Preserves EngineState.ConnectionLost whenever the Kill Switch remains armed.
+    /// </summary>
+    public static (EngineState State, string Note) EvaluateConnectFailureState(bool keepKillSwitchLocked) =>
+        keepKillSwitchLocked
+            ? (EngineState.ConnectionLost, "Switch Failed · Kill Switch Active (Tap orb to reconnect or click Release Kill Switch)")
+            : (EngineState.Disconnected, "Disconnected");
+
+    /// <summary>
+    /// Returns true if the node transmits traffic without transport encryption (security=none).
+    /// </summary>
+    public static bool IsUnencryptedNode(ServerNode node) => node.Protocol switch
+    {
+        ProxyProtocol.Vless => string.Equals(node.Security, "none", StringComparison.OrdinalIgnoreCase) &&
+                               string.Equals(node.Encryption, "none", StringComparison.OrdinalIgnoreCase),
+        ProxyProtocol.Trojan => string.Equals(node.Security, "none", StringComparison.OrdinalIgnoreCase),
+        ProxyProtocol.Vmess => string.Equals(node.Security, "none", StringComparison.OrdinalIgnoreCase) &&
+                               (string.Equals(node.Encryption, "none", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(node.Encryption, "zero", StringComparison.OrdinalIgnoreCase)),
+        _ => false
+    };
+
+    /// <summary>
+    /// Asynchronously cleans orphan XGate child processes &amp; stale routes off the UI thread,
+    /// and inspects ALL firewall/backup leftovers from a previous crash:
+    /// - If a Kill Switch rule remained active, keeps traffic LOCKED (fail-closed) and surfaces ConnectionLost.
+    /// - If NO Kill Switch is active, automatically recovers orphaned IPv6/Strict firewall rules &amp; network backup
+    ///   so a prior crash never silently breaks normal internet connectivity.
+    /// </summary>
+    public async Task<(bool AdoptedKillSwitch, string? RecoverySummary)> InitializeStartupAsync()
+    {
+        return await Task.Run(() =>
         {
-            _killSwitchActive = true;
-            Log("[KillSwitch] Detected active Kill Switch rule from a previous session — keeping traffic locked until you connect or release it.");
-            SetEngineState(EngineState.ConnectionLost, "Kill Switch Active (Previous Session — Click orb to release)");
-            return true;
-        }
-        return false;
+            CleanupOrphanXGateProcesses();
+            CleanupStaleRoutes();
+
+            if (!WindowsNetworkCleaner.IsAdministrator())
+                return (false, (string?)null);
+
+            var locks = WindowsNetworkCleaner.InspectProtectionLocks();
+            if (locks.KillSwitchActive && !IsConnected)
+            {
+                _killSwitchActive = true;
+                Log("[KillSwitch] Detected active Kill Switch rule from a previous session — keeping traffic locked until you reconnect or click Release Kill Switch.");
+                SetEngineState(EngineState.ConnectionLost, "Kill Switch Active (Previous Session — Tap orb to reconnect or Release Kill Switch)");
+                return (true, (string?)null);
+            }
+
+            if (!IsConnected && (locks.Ipv6BlockActive || locks.StrictRulesActive || locks.HasPendingNetworkBackup))
+            {
+                var recovered = new List<string>();
+                if (locks.Ipv6BlockActive)
+                {
+                    WindowsNetworkCleaner.RemoveIpv6LeakBlock();
+                    recovered.Add("IPv6 block");
+                }
+                if (locks.StrictRulesActive)
+                {
+                    WindowsNetworkCleaner.RemoveStrictFirewallRules();
+                    recovered.Add("Strict DNS/STUN rules");
+                }
+                if (locks.HasPendingNetworkBackup)
+                {
+                    WindowsNetworkCleaner.RestoreNetworkBackup(Log);
+                    recovered.Add("Windows proxy/browser backup");
+                }
+                var summary = $"Recovered crash leftovers: {string.Join(", ", recovered)}.";
+                Log("[Recovery] " + summary);
+                return (false, summary);
+            }
+
+            return (false, (string?)null);
+        });
     }
 
     private void SetEngineState(EngineState newState, string statusNote)
@@ -278,9 +355,9 @@ public sealed class TrueVpnEngine : IDisposable
             }
             Log($"[xray] Listening on 127.0.0.1:{XrayConfigBuilder.LocalSocksPort} (bound outbound -> '{uplink.Alias}').");
 
-            // 5. Start tun2socks v2.7+ Wintun adapter
+            // 5. Start tun2socks v2.7+ Wintun adapter (MTU 1420 + 1MB per-socket buffers for high throughput & low RAM)
             StatusChanged?.Invoke("Attaching Wintun adapter…");
-            var tunArgs = $"--device tun://{TunInterfaceName} --proxy socks5://127.0.0.1:{XrayConfigBuilder.LocalSocksPort} --mtu 1280 --tcp-sndbuf 4MB --tcp-rcvbuf 4MB --udp-timeout 120s --loglevel warn";
+            var tunArgs = $"--device tun://{TunInterfaceName} --proxy socks5://127.0.0.1:{XrayConfigBuilder.LocalSocksPort} --mtu {TunMtu} --tcp-sndbuf {TunTcpBufferSize} --tcp-rcvbuf {TunTcpBufferSize} --udp-timeout 120s --loglevel warn";
             var tPsi = new ProcessStartInfo(activeTunExe, tunArgs)
             {
                 WorkingDirectory = _assetDir,
@@ -387,7 +464,7 @@ public sealed class TrueVpnEngine : IDisposable
             {
                 var exitSuffix = !string.IsNullOrWhiteSpace(exitIp) ? $"Exit {exitIp}" : "Verified 204";
                 SetEngineState(EngineState.Connected, $"Connected · {node.Name} · {exitSuffix}");
-                Log($"[VPN] Connected & Verified! True TUN '{TunInterfaceName}' (if={tunIfIdx}, MTU 1280, IPv6-Block ON, KillSwitch={(_killSwitchActive ? "ON" : "OFF")}, Geo={(routeMode == VpnRouteMode.BypassIran ? GeoDataManager.GetActiveGeoSummary(_assetDir) : "Global")}) -> Exit IP: {exitIp ?? "Verified 204"} | Gemini: {geminiStatus}");
+                Log($"[VPN] Connected & Verified! True TUN '{TunInterfaceName}' (if={tunIfIdx}, MTU {TunMtu}, IPv6-Block ON, KillSwitch={(_killSwitchActive ? "ON" : "OFF")}, Geo={(routeMode == VpnRouteMode.BypassIran ? GeoDataManager.GetActiveGeoSummary(_assetDir) : "Global")}) -> Exit IP: {exitIp ?? "Verified 204"} | Gemini: {geminiStatus}");
             }
             else
             {
@@ -404,6 +481,11 @@ public sealed class TrueVpnEngine : IDisposable
                 releaseKillSwitch: !keepLockedOnErr,
                 restoreBackup: !keepWatchdogAlive && !keepLockedOnErr,
                 releaseStrictLocks: !keepWatchdogAlive && !keepLockedOnErr);
+            if (!keepWatchdogAlive)
+            {
+                var (failState, failNote) = EvaluateConnectFailureState(keepLockedOnErr);
+                SetEngineState(failState, failNote);
+            }
             throw;
         }
     }

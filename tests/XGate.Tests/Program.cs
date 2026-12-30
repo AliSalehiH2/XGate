@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -373,30 +374,76 @@ Console.WriteLine("\n=== 7. DPAPI Encrypted StateStore & Network Backup Round-Tr
     }
 }
 
-Console.WriteLine("\n=== 8. Round-3 Hardening (GeoIP Bounds, All-Adapter Kill Switch, No-%TEMP% Pings, Corrupt State Backup) ===");
+Console.WriteLine("\n=== 8. Behavioral Hardening (GeoIP Bounds, Runtime Dir, Orb/Switch State Machine, Corrupt State) ===");
 {
     Assert(GeoDataManager.LocalGeoDir.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), StringComparison.OrdinalIgnoreCase),
         $"GeoDataManager.LocalGeoDir resides under ProgramData: {GeoDataManager.LocalGeoDir}");
 
-    if (Directory.Exists(srcDir))
+    // Behavioral check: LatencyTester.ResolveSecureRuntimeDir NEVER returns %TEMP%
+    var runtimeDir = LatencyTester.ResolveSecureRuntimeDir();
+    var tempFull = Path.GetFullPath(Path.GetTempPath()).TrimEnd('\\');
+    var runtimeFull = Path.GetFullPath(runtimeDir).TrimEnd('\\');
+    Assert(!runtimeFull.StartsWith(tempFull, StringComparison.OrdinalIgnoreCase),
+        $"LatencyTester.ResolveSecureRuntimeDir() is outside shared %TEMP%: {runtimeFull}");
+
+    // Behavioral check: Hero Orb action NEVER releases Kill Switch when disconnected!
+    Assert(TrueVpnEngine.ResolveOrbAction(isConnected: false, isReconnecting: false, isKillSwitchActive: false) == OrbPrimaryAction.Connect,
+        "Orb resolves to Connect when idle and Kill Switch is off");
+    Assert(TrueVpnEngine.ResolveOrbAction(isConnected: false, isReconnecting: false, isKillSwitchActive: true) == OrbPrimaryAction.ReconnectUnderKillSwitch,
+        "Orb resolves to ReconnectUnderKillSwitch (NEVER Disconnect/Release) when disconnected with Kill Switch armed");
+    Assert(TrueVpnEngine.ResolveOrbAction(isConnected: true, isReconnecting: false, isKillSwitchActive: true) == OrbPrimaryAction.Disconnect,
+        "Orb resolves to Disconnect when actively connected");
+    Assert(TrueVpnEngine.ResolveOrbAction(isConnected: false, isReconnecting: true, isKillSwitchActive: true) == OrbPrimaryAction.Disconnect,
+        "Orb resolves to Disconnect while reconnecting");
+
+    // Behavioral check: Failed server switch keeps ConnectionLost state when Kill Switch stays armed
+    var (lockedFailState, lockedFailNote) = TrueVpnEngine.EvaluateConnectFailureState(keepKillSwitchLocked: true);
+    Assert(lockedFailState == EngineState.ConnectionLost && lockedFailNote.Contains("Kill Switch", StringComparison.OrdinalIgnoreCase),
+        "Failed switch under Kill Switch reports EngineState.ConnectionLost (never falsely Disconnected)");
+    var (unlockedFailState, _) = TrueVpnEngine.EvaluateConnectFailureState(keepKillSwitchLocked: false);
+    Assert(unlockedFailState == EngineState.Disconnected,
+        "Failed connect without Kill Switch reports EngineState.Disconnected");
+
+    // Behavioral check: Plaintext link detection across all 4 protocols
+    Assert(TrueVpnEngine.IsUnencryptedNode(new ServerNode { Protocol = ProxyProtocol.Vless, Security = "none", Encryption = "none" }),
+        "Plaintext VLESS (security=none) flagged as unencrypted");
+    Assert(!TrueVpnEngine.IsUnencryptedNode(new ServerNode { Protocol = ProxyProtocol.Vless, Security = "reality", Encryption = "none" }),
+        "VLESS Reality recognized as encrypted");
+    Assert(!TrueVpnEngine.IsUnencryptedNode(new ServerNode { Protocol = ProxyProtocol.Vless, Security = "tls", Encryption = "none" }),
+        "VLESS TLS recognized as encrypted");
+    Assert(TrueVpnEngine.IsUnencryptedNode(new ServerNode { Protocol = ProxyProtocol.Trojan, Security = "none" }),
+        "Plaintext Trojan (security=none) flagged as unencrypted");
+    Assert(TrueVpnEngine.IsUnencryptedNode(new ServerNode { Protocol = ProxyProtocol.Vmess, Security = "none", Encryption = "none" }),
+        "Plaintext VMess (security=none, encryption=none) flagged as unencrypted");
+    Assert(!TrueVpnEngine.IsUnencryptedNode(new ServerNode { Protocol = ProxyProtocol.Shadowsocks, SsMethod = "2022-blake3-aes-128-gcm" }),
+        "Shadowsocks-2022 recognized as encrypted");
+
+    // Behavioral check: WFP-valid NonTunLocalIpv4Expr covers all physical NIC unicast IPs & excludes 0.0.0.0, 127/8, 198.18.0.1, 255.255.255.255
+    var localRanges = WindowsNetworkCleaner.NonTunLocalIpv4Expr.Replace("'", "").Split(',');
+    bool InLocalRanges(string ipStr)
     {
-        var geoSrc = File.ReadAllText(Path.Combine(srcDir, "XGate.Core", "GeoDataManager.cs"));
-        Assert(!geoSrc.Contains("SpecialFolder.LocalApplicationData", StringComparison.Ordinal),
-            "GeoDataManager never uses user-writable %LOCALAPPDATA%");
-
-        var latencySrc = File.ReadAllText(Path.Combine(srcDir, "XGate.Core", "LatencyTester.cs"));
-        Assert(!latencySrc.Contains("Path.GetTempPath", StringComparison.Ordinal),
-            "LatencyTester never writes server credentials into shared %TEMP%");
-
-        var cleanerSrc = File.ReadAllText(Path.Combine(srcDir, "XGate.Core", "WindowsNetworkCleaner.cs"));
-        Assert(cleanerSrc.Contains("-LocalAddress {nonTunLocalExpr} -RemoteAddress", StringComparison.Ordinal),
-            "Kill Switch scopes across ALL physical adapters via -LocalAddress (excluding Wintun 198.18.0.1)");
-
-        var mainWinSrc = File.ReadAllText(Path.Combine(srcDir, "XGate.App", "MainWindow.xaml.cs"));
-        Assert(mainWinSrc.Contains("EngineState.ConnectedUnverified", StringComparison.Ordinal) &&
-               mainWinSrc.Contains("Tunnel Unverified", StringComparison.Ordinal),
-            "UI surfaces explicit Tunnel Unverified state when exit probe fails");
+        var b = IPAddress.Parse(ipStr).GetAddressBytes();
+        uint v = ((uint)b[0] << 24) | ((uint)b[1] << 16) | ((uint)b[2] << 8) | b[3];
+        foreach (var r in localRanges)
+        {
+            var parts = r.Split('-');
+            var sb = IPAddress.Parse(parts[0]).GetAddressBytes();
+            var eb = IPAddress.Parse(parts[1]).GetAddressBytes();
+            uint s = ((uint)sb[0] << 24) | ((uint)sb[1] << 16) | ((uint)sb[2] << 8) | sb[3];
+            uint e = ((uint)eb[0] << 24) | ((uint)eb[1] << 16) | ((uint)eb[2] << 8) | eb[3];
+            if (v >= s && v <= e) return true;
+        }
+        return false;
     }
+    Assert(!InLocalRanges("0.0.0.0") && !InLocalRanges("127.0.0.1") && !InLocalRanges("198.18.0.1") && !InLocalRanges("255.255.255.255"),
+        "NonTunLocalIpv4Expr excludes unspecified 0.0.0.0, loopback 127.0.0.1, Wintun 198.18.0.1 & broadcast");
+    Assert(InLocalRanges("10.0.0.5") && InLocalRanges("100.64.1.2") && InLocalRanges("172.16.0.9") &&
+           InLocalRanges("192.168.1.50") && InLocalRanges("198.18.0.0") && InLocalRanges("198.18.0.2") && InLocalRanges("203.0.113.5"),
+        "NonTunLocalIpv4Expr covers RFC1918, CGNAT, and all physical unicast IPv4 host addresses");
+
+    // Performance constants check
+    Assert(TrueVpnEngine.TunMtu == 1420 && TrueVpnEngine.TunTcpBufferSize == "1MB",
+        $"Optimized Wintun performance parameters active (MTU={TrueVpnEngine.TunMtu}, TCP buffers={TrueVpnEngine.TunTcpBufferSize})");
 
     // Build minimal protobuf geoip.dat payloads to test IranRouteManager CIDR hijack defense
     static byte[] EncodeVarint(ulong v)
@@ -491,6 +538,101 @@ Console.WriteLine("\n=== 8. Round-3 Hardening (GeoIP Bounds, All-Adapter Kill Sw
     {
         try { Directory.Delete(tmpCorruptDir, recursive: true); } catch { }
     }
+}
+
+Console.WriteLine("\n=== 9. Offline ECDSA P-256 Update Signature Verification ===");
+{
+    // Verify hardcoded pinned release public key is a valid NIST P-256 key
+    using (var pinned = ECDsa.Create())
+    {
+        pinned.ImportFromPem(UpdateChecker.PinnedReleasePublicKeyPem);
+        Assert(pinned.KeySize == 256, "UpdateChecker.PinnedReleasePublicKeyPem loads as valid ECDSA P-256 key");
+    }
+
+    // Generate ephemeral keypair to test canonical signing & tamper rejection
+    using var testKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    var testPubPem = testKey.ExportSubjectPublicKeyInfoPem();
+    const string fakeSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    var canonicalPatch = UpdateChecker.BuildCanonicalPayload("patch", "1.6.3", fakeSha, 2_000_000);
+    var sigB64 = Convert.ToBase64String(
+        testKey.SignData(Encoding.UTF8.GetBytes(canonicalPatch), HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence));
+
+    Assert(UpdateChecker.VerifyArtifactSignature("patch", "1.6.3", fakeSha, 2_000_000, sigB64, testPubPem),
+        "Valid ECDSA P-256 DER signature verifies cleanly");
+    Assert(!UpdateChecker.VerifyArtifactSignature("patch", "1.6.3", "b" + fakeSha[1..], 2_000_000, sigB64, testPubPem),
+        "Tampered SHA-256 checksum rejected by signature verification");
+    Assert(!UpdateChecker.VerifyArtifactSignature("patch", "1.6.4", fakeSha, 2_000_000, sigB64, testPubPem),
+        "Tampered version rejected by signature verification");
+    Assert(!UpdateChecker.VerifyArtifactSignature("patch", "1.6.3", fakeSha, 2_000_001, sigB64, testPubPem),
+        "Tampered byte size rejected by signature verification");
+    Assert(!UpdateChecker.VerifyArtifactSignature("setup", "1.6.3", fakeSha, 2_000_000, sigB64, testPubPem),
+        "Cross-artifact kind replay (patch sig as setup) rejected");
+    Assert(!UpdateChecker.VerifyArtifactSignature("patch", "1.6.3", fakeSha, 2_000_000, "", testPubPem),
+        "Missing/empty signature rejected");
+    Assert(!UpdateChecker.VerifyArtifactSignature("patch", "1.6.3", fakeSha, 2_000_000, sigB64),
+        "Signature signed by unauthorized key is rejected by pinned release public key");
+}
+
+Console.WriteLine("\n=== 10. Live Windows Firewall WFP Integration Tests (Runs When Elevated / CI) ===");
+if (WindowsNetworkCleaner.IsAdministrator())
+{
+    try
+    {
+        var ipA = IPAddress.Parse("198.51.100.10");
+        var ipB = IPAddress.Parse("203.0.113.20");
+        var ipC = IPAddress.Parse("198.51.100.99");
+
+        // 1. Live Kill Switch creation with WFP-valid unicast LocalAddress ranges
+        Assert(WindowsNetworkCleaner.EnableKillSwitchForServers("CI-Adapter", [ipA, ipB]),
+            "LIVE WFP: EnableKillSwitchForServers created & verified all-adapter Kill Switch rule");
+
+        // 2. Read back actual Windows Firewall address filter via Get-NetFirewallAddressFilter
+        var afPsi = new ProcessStartInfo(SystemTools.PowerShellExe,
+            "-NoProfile -NonInteractive -Command \"$af = Get-NetFirewallRule -Name 'XGate-KillSwitch-Block-Out' | Get-NetFirewallAddressFilter; Write-Output ('LOCAL=' + ($af.LocalAddress -join ',')); Write-Output ('REMOTE=' + ($af.RemoteAddress -join ','))\"")
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        using (var p = Process.Start(afPsi)!)
+        {
+            var afOut = p.StandardOutput.ReadToEnd();
+            p.WaitForExit(10_000);
+            Assert(p.ExitCode == 0 && afOut.Contains("1.0.0.0-126.255.255.255", StringComparison.Ordinal) &&
+                   afOut.Contains("198.18.0.2-223.255.255.255", StringComparison.Ordinal) &&
+                   !afOut.Contains("198.51.100.10", StringComparison.Ordinal),
+                "LIVE WFP: Get-NetFirewallAddressFilter confirmed LocalAddress & RemoteAddress exclusion");
+        }
+
+        // 3. Atomic in-place Set-NetFirewallRule update (zero delete-then-recreate gap!)
+        Assert(WindowsNetworkCleaner.EnableKillSwitchForServers("CI-Adapter", [ipC]),
+            "LIVE WFP: Atomic in-place Kill Switch update (Set-NetFirewallRule) succeeded");
+
+        // 4. Live IPv6 leak-block + Strict firewall rules + unified InspectProtectionLocks()
+        Assert(WindowsNetworkCleaner.EnableIpv6LeakBlock(),
+            "LIVE WFP: EnableIpv6LeakBlock armed 2000::/3 rule");
+        Assert(WindowsNetworkCleaner.ApplyStrictFirewallRules(),
+            "LIVE WFP: ApplyStrictFirewallRules armed all 3 all-adapter DNS/DoT/STUN rules");
+
+        var locks = WindowsNetworkCleaner.InspectProtectionLocks();
+        Assert(locks.KillSwitchActive && locks.Ipv6BlockActive && locks.StrictRulesActive,
+            "LIVE WFP: InspectProtectionLocks detected KillSwitch + IPv6 + Strict rules accurately");
+    }
+    finally
+    {
+        WindowsNetworkCleaner.RemoveKillSwitch();
+        WindowsNetworkCleaner.RemoveIpv6LeakBlock();
+        WindowsNetworkCleaner.RemoveStrictFirewallRules();
+    }
+
+    var afterLocks = WindowsNetworkCleaner.InspectProtectionLocks();
+    Assert(!afterLocks.KillSwitchActive && !afterLocks.Ipv6BlockActive && !afterLocks.StrictRulesActive,
+        "LIVE WFP: All test firewall rules cleanly removed after integration test");
+}
+else
+{
+    Console.WriteLine("  [INFO] Not running elevated locally — live Windows Firewall WFP tests execute automatically in elevated CI (windows-latest).");
 }
 
 Console.WriteLine($"\nALL {passed} OFFLINE SECURITY & COMPATIBILITY TESTS PASSED!");

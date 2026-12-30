@@ -256,6 +256,7 @@ public partial class MainWindow : Window
                     HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("StatusRed");
                     HeaderStatusText.Foreground = (System.Windows.Media.Brush)FindResource("StatusRed");
                     HeaderStatusText.Text = note;
+                    SyncKillSwitchBanner();
                     break;
                 case EngineState.Disconnected:
                     SetOrbVisualState("idle");
@@ -264,8 +265,11 @@ public partial class MainWindow : Window
                     HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("TextMuted");
                     HeaderStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextSecondary");
                     HeaderStatusText.Text = "Disconnected";
+                    SyncKillSwitchBanner();
                     break;
             }
+            if (state is EngineState.Connected or EngineState.ConnectedUnverified or EngineState.Reconnecting)
+                SyncKillSwitchBanner();
         });
         Loaded += (_, _) =>
         {
@@ -282,9 +286,33 @@ public partial class MainWindow : Window
                     MessageBoxButton.OK,
                     MessageBoxImage.Warning);
             }
-            _ = _engine.CheckAndAdoptPriorKillSwitchAsync();
+            _ = RunStartupRecoveryAsync();
             _ = AutoCheckUpdatesSilentlyAsync();
         };
+    }
+
+    private void SyncKillSwitchBanner()
+    {
+        if (KillSwitchReleaseBox == null) return;
+        bool show = _engine.IsKillSwitchActive && !_engine.IsConnected && !_engine.IsReconnecting && !_isConnecting && !_isDisconnecting;
+        KillSwitchReleaseBox.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async Task RunStartupRecoveryAsync()
+    {
+        try
+        {
+            var (_, recoverySummary) = await _engine.InitializeStartupAsync();
+            await Dispatcher.InvokeAsync(() =>
+            {
+                SyncKillSwitchBanner();
+                if (!string.IsNullOrWhiteSpace(recoverySummary) && !_engine.IsConnected && !_engine.IsKillSwitchActive)
+                {
+                    CleanNetStatusText.Text = "Recovered from prior shutdown";
+                }
+            });
+        }
+        catch { }
     }
 
     private void MinimizeBtn_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
@@ -663,18 +691,38 @@ public partial class MainWindow : Window
     private async void HeroOrb_Click(object sender, MouseButtonEventArgs e)
     {
         if (_isConnecting || _isDisconnecting) return;
-        if (_engine.IsConnected || _engine.IsReconnecting || _engine.IsKillSwitchActive)
+        var action = TrueVpnEngine.ResolveOrbAction(_engine.IsConnected, _engine.IsReconnecting, _engine.IsKillSwitchActive);
+        if (action == OrbPrimaryAction.Disconnect)
         {
             await DisconnectAsync();
             return;
         }
+        // Both Connect and ReconnectUnderKillSwitch connect the selected node — NEVER silently release Kill Switch!
         var node = GetSelectedNode();
         if (node == null)
         {
-            System.Windows.MessageBox.Show("Sync a subscription link or import a server first.", "No Server Selected", MessageBoxButton.OK, MessageBoxImage.Information);
+            System.Windows.MessageBox.Show(
+                action == OrbPrimaryAction.ReconnectUnderKillSwitch
+                    ? "No server is selected to reconnect. Select a server, or click 'Release Kill Switch' if you intentionally want direct internet."
+                    : "Sync a subscription link or import a server first.",
+                "No Server Selected",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
             return;
         }
         await ConnectNodeAsync(node);
+    }
+
+    private async void ReleaseKillSwitchBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isConnecting || _isDisconnecting) return;
+        var confirm = System.Windows.MessageBox.Show(
+            "Release the Kill Switch and allow direct (non-VPN) internet traffic on this PC?",
+            "Release Kill Switch",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+        if (confirm != MessageBoxResult.Yes) return;
+        await DisconnectAsync();
     }
 
     private async void TestAllBtn_Click(object sender, RoutedEventArgs e) => await RunLatencyBenchmarkAsync();
@@ -750,7 +798,7 @@ public partial class MainWindow : Window
         }
         else
         {
-            RouteModeDetailLine1.Text = "TUN: XGate-VPN · MTU 1280";
+            RouteModeDetailLine1.Text = $"TUN: XGate-VPN · MTU {TrueVpnEngine.TunMtu}";
             RouteModeDetailLine2.Text = "DNS: DoH 1.1.1.1 / 8.8.8.8 · QUIC off";
         }
     }
@@ -763,17 +811,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        bool isUnencrypted = node.Protocol switch
-        {
-            ProxyProtocol.Vless => string.Equals(node.Security, "none", StringComparison.OrdinalIgnoreCase) &&
-                                   string.Equals(node.Encryption, "none", StringComparison.OrdinalIgnoreCase),
-            ProxyProtocol.Trojan => string.Equals(node.Security, "none", StringComparison.OrdinalIgnoreCase),
-            ProxyProtocol.Vmess => string.Equals(node.Security, "none", StringComparison.OrdinalIgnoreCase) &&
-                                   (string.Equals(node.Encryption, "none", StringComparison.OrdinalIgnoreCase) ||
-                                    string.Equals(node.Encryption, "zero", StringComparison.OrdinalIgnoreCase)),
-            _ => false
-        };
-        if (isUnencrypted)
+        if (TrueVpnEngine.IsUnencryptedNode(node))
         {
             var confirm = System.Windows.MessageBox.Show(
                 $"Security Warning:\n\nThe selected node '{node.Name}' ({node.ProtocolBadge}) has NO transport encryption (security=none).\nYour traffic between this PC and the server would be sent in plaintext.\n\nConnect anyway?",
@@ -785,6 +823,7 @@ public partial class MainWindow : Window
 
         _isConnecting = true;
         HeroTriageBox.Visibility = Visibility.Collapsed;
+        SyncKillSwitchBanner();
         SetOrbVisualState("connecting");
         HeroTitleText.Text = "Connecting...";
         HeroSubtitleText.Text = $"{node.Name} · Starting Xray & Wintun";
@@ -798,6 +837,7 @@ public partial class MainWindow : Window
             var configuredHosts = AllNodes().Select(n => n.Host).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             await Task.Run(() => _engine.ConnectAsync(node, routeMode, enforceCleanNetwork: true, extraAllowedHosts: configuredHosts));
             _isConnecting = false;
+            SyncKillSwitchBanner();
             SetOrbVisualState("connected");
             if (_engine.IsExitVerified)
             {
@@ -823,11 +863,23 @@ public partial class MainWindow : Window
         {
             _isConnecting = false;
             SetOrbVisualState("idle");
-            HeroTitleText.Text = "Tap to Connect";
-            UpdateHeroIdleSubtitle();
-            HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("TextMuted");
-            HeaderStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextSecondary");
-            HeaderStatusText.Text = "Disconnected";
+            if (_engine.IsKillSwitchActive)
+            {
+                HeroTitleText.Text = "Kill Switch Active";
+                HeroSubtitleText.Text = "Switch failed · Tap orb to retry or click Release Kill Switch";
+                HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("StatusRed");
+                HeaderStatusText.Foreground = (System.Windows.Media.Brush)FindResource("StatusRed");
+                HeaderStatusText.Text = "Kill Switch Active (Traffic Locked)";
+            }
+            else
+            {
+                HeroTitleText.Text = "Tap to Connect";
+                UpdateHeroIdleSubtitle();
+                HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("TextMuted");
+                HeaderStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextSecondary");
+                HeaderStatusText.Text = "Disconnected";
+            }
+            SyncKillSwitchBanner();
             HeroTriageTitle.Text = "Checking whether it's your PC or the server...";
             HeroTriageFa.Text = "در حال بررسی علت خطا...";
             HeroTriageBox.Visibility = Visibility.Visible;
@@ -886,6 +938,7 @@ public partial class MainWindow : Window
             HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("TextMuted");
             HeaderStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextSecondary");
             HeaderStatusText.Text = "Disconnected";
+            SyncKillSwitchBanner();
         }
     }
 
@@ -1253,9 +1306,15 @@ public partial class MainWindow : Window
     {
         try
         {
-            // Check for app update availability ONLY (shows optional banner; never downloads or
-            // executes upstream Xray/tun2socks binaries automatically without user consent).
+            // Background startup:
+            // 1) Refresh pure DATA Iran geoip/geosite rules (non-executable, SHA-256 + CIDR-bounded, Admin-locked) if >7d old.
+            // 2) Check for app update banner ONLY — NEVER download or replace executable xray.exe/tun2socks.exe without user click.
             await Task.Delay(4000);
+            if (_isAdmin && GeoDataManager.NeedsBackgroundRefresh(_engine.AssetDir))
+            {
+                var (geoOk, geoMsg) = await GeoDataManager.RefreshAsync();
+                _engine.Log($"[Geo] Auto-refresh ({(geoOk ? "OK" : "Skipped")}): {geoMsg}");
+            }
             await Dispatcher.InvokeAsync(RefreshCoreGeoBadge);
             var upd = await UpdateChecker.CheckForUpdateAsync();
             if (upd != null)
@@ -1263,7 +1322,7 @@ public partial class MainWindow : Window
                 _pendingUpdate = upd;
                 UpdateBannerTitle.Text = upd.HasPatch ? $"Quick Update v{upd.Version} (~{Math.Max(1, upd.PatchSizeBytes / 1048576.0):F1} MB)" : $"Update v{upd.Version} Ready";
                 UpdateBannerDetail.Text = string.IsNullOrWhiteSpace(upd.Changelog)
-                    ? (upd.HasPatch ? "Instant in-app update (no reinstall)." : "Verified HTTPS update available.")
+                    ? (upd.HasPatch ? "Signed in-app update (ECDSA P-256 + SHA-256)." : "Signed HTTPS update available.")
                     : upd.Changelog;
                 InstallUpdateBtn.Content = upd.HasPatch ? "Update & Restart" : "Download & Install";
                 UpdateBannerBox.Visibility = Visibility.Visible;

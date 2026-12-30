@@ -39,6 +39,15 @@ public sealed record ProxyPollutionReport(
 
 public sealed record PhysicalUplink(int IfIndex, string Alias, string Gateway, string LocalIpv4);
 
+public sealed record ProtectionLockState(
+    bool KillSwitchActive,
+    bool Ipv6BlockActive,
+    bool StrictRulesActive,
+    bool HasPendingNetworkBackup)
+{
+    public bool HasAnyLock => KillSwitchActive || Ipv6BlockActive || StrictRulesActive || HasPendingNetworkBackup;
+}
+
 public sealed class RegistryValueBackup
 {
     public bool Existed { get; set; }
@@ -72,6 +81,14 @@ public static class WindowsNetworkCleaner
     public const string StrictFwPrefix = "XGate-Strict-";
     public const string KillSwitchFwPrefix = "XGate-KillSwitch-";
     public const string Ipv6BlockFwRule = "XGate-IPv6-Block";
+
+    /// <summary>
+    /// WFP-valid unicast IPv4 LocalAddress ranges covering every possible physical adapter IP
+    /// (RFC1918, CGNAT 100.64/10, APIPA 169.254/16, public IPs) while excluding unspecified 0.0.0.0/8,
+    /// loopback 127.0.0.0/8, Wintun 198.18.0.1, and multicast/broadcast 224.0.0.0/4.
+    /// </summary>
+    public const string NonTunLocalIpv4Expr =
+        "'1.0.0.0-126.255.255.255','128.0.0.0-198.18.0.0','198.18.0.2-223.255.255.255'";
 
     private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
 
@@ -493,13 +510,18 @@ public static class WindowsNetworkCleaner
     /// <summary>
     /// Blocks outbound global IPv6 unicast traffic (2000::/3) via Windows Firewall while the IPv4 Wintun
     /// tunnel is active — prevents IPv6 leaks in Global, Bypass IR, and Strict modes without mutating adapter bindings.
+    /// Updates atomically in-place if the rule already exists (zero delete-then-recreate gap).
     /// </summary>
     public static bool EnableIpv6LeakBlock(Action<string>? log = null)
     {
         if (!IsAdministrator()) return false;
-        RemoveIpv6LeakBlock();
-        var (rc, output) = RunHiddenSyncWithResult("netsh.exe",
-            $"advfirewall firewall add rule name=\"{Ipv6BlockFwRule}\" dir=out action=block remoteip=2000::/3 enable=yes profile=any");
+        string ps =
+            $"$ErrorActionPreference='Stop'; " +
+            $"$r = Get-NetFirewallRule -Name '{Ipv6BlockFwRule}' -ErrorAction SilentlyContinue; " +
+            $"if ($r) {{ Set-NetFirewallRule -Name '{Ipv6BlockFwRule}' -Enabled True -Direction Outbound -Action Block -RemoteAddress '2000::/3' -Profile Any | Out-Null }} " +
+            $"else {{ New-NetFirewallRule -Name '{Ipv6BlockFwRule}' -DisplayName 'XGate IPv6 Leak Block' -Direction Outbound -Action Block -RemoteAddress '2000::/3' -Profile Any | Out-Null }}; " +
+            $"$chk = Get-NetFirewallRule -Name '{Ipv6BlockFwRule}' | Where-Object {{ $_.Enabled -eq 'True' }}; if (-not $chk) {{ exit 1 }}";
+        var (rc, output) = RunHiddenSyncWithResult("powershell.exe", $"-NoProfile -NonInteractive -Command \"{ps}\"", timeoutMs: 8000);
         if (rc == 0)
         {
             log?.Invoke("[IPv6] Enabled outbound IPv6 leak-block firewall rule (2000::/3) for active IPv4 tunnel.");
@@ -512,6 +534,10 @@ public static class WindowsNetworkCleaner
     public static void RemoveIpv6LeakBlock()
     {
         if (!IsAdministrator()) return;
+        RunHiddenSync("powershell.exe",
+            $"-NoProfile -NonInteractive -Command \"Get-NetFirewallRule -Name '{Ipv6BlockFwRule}' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue\"",
+            timeoutMs: 6000);
+        // Also clean any legacy netsh-named rule just in case
         RunHiddenSync("netsh.exe", $"advfirewall firewall delete rule name=\"{Ipv6BlockFwRule}\"");
     }
 
@@ -525,16 +551,15 @@ public static class WindowsNetworkCleaner
     }
 
     /// <summary>
-    /// Engages a verified ALL-adapter Windows Firewall Kill Switch scoped by LocalAddress
-    /// (excluding Wintun's 198.18.0.1) rather than a single InterfaceAlias, so switching networks
-    /// (Wi-Fi -> Ethernet -> USB tether) NEVER bypasses the kill switch!
-    /// Excludes allowed VPN server IPv4 address(es) and private LAN/loopback ranges.
-    /// Returns true ONLY if the firewall rule is confirmed active.
+    /// Engages or atomically updates a verified ALL-adapter Windows Firewall Kill Switch scoped by
+    /// WFP-valid unicast LocalAddress ranges (excluding Wintun 198.18.0.1 and loopback 127.0.0.0/8),
+    /// so switching networks (Wi-Fi -> Ethernet -> USB tether) NEVER bypasses the kill switch.
+    /// Uses in-place Set-NetFirewallRule when the rule already exists so server switches have ZERO gap.
+    /// Returns true ONLY if Get-NetFirewallAddressFilter confirms both LocalAddress and RemoteAddress are active.
     /// </summary>
     public static bool EnableKillSwitchForServers(string? physicalAlias, IEnumerable<IPAddress> allowedServerIps, Action<string>? log = null)
     {
         if (!IsAdministrator()) return false;
-        RemoveKillSwitch();
 
         var v4List = allowedServerIps
             .Where(ip => ip.AddressFamily == AddressFamily.InterNetwork)
@@ -544,16 +569,22 @@ public static class WindowsNetworkCleaner
 
         var ranges = BuildPublicRangesExcluding(v4List);
         var remoteExpr = string.Join(",", ranges.Select(r => $"'{r}'"));
-        const string nonTunLocalExpr = "'0.0.0.0-198.18.0.0','198.18.0.2-255.255.255.255'";
+        const string ruleName = $"{KillSwitchFwPrefix}Block-Out";
         string ps =
             $"$ErrorActionPreference='Stop'; " +
-            $"New-NetFirewallRule -Name '{KillSwitchFwPrefix}Block-Out' -DisplayName 'XGate Kill Switch Outbound Block' -Direction Outbound -Action Block -LocalAddress {nonTunLocalExpr} -RemoteAddress {remoteExpr} -Profile Any | Out-Null; " +
-            $"$r = Get-NetFirewallRule -Name '{KillSwitchFwPrefix}Block-Out'; if (-not $r) {{ exit 1 }}";
+            $"$existing = Get-NetFirewallRule -Name '{ruleName}' -ErrorAction SilentlyContinue; " +
+            $"if ($existing) {{ " +
+            $"  Set-NetFirewallRule -Name '{ruleName}' -Enabled True -Direction Outbound -Action Block -LocalAddress {NonTunLocalIpv4Expr} -RemoteAddress {remoteExpr} -Profile Any | Out-Null " +
+            $"}} else {{ " +
+            $"  New-NetFirewallRule -Name '{ruleName}' -DisplayName 'XGate Kill Switch Outbound Block' -Direction Outbound -Action Block -LocalAddress {NonTunLocalIpv4Expr} -RemoteAddress {remoteExpr} -Profile Any | Out-Null " +
+            $"}}; " +
+            $"$af = Get-NetFirewallRule -Name '{ruleName}' | Where-Object {{ $_.Enabled -eq 'True' }} | Get-NetFirewallAddressFilter; " +
+            $"if (-not $af -or -not $af.LocalAddress -or -not $af.RemoteAddress) {{ exit 1 }}";
         var (rc, output) = RunHiddenSyncWithResult("powershell.exe", $"-NoProfile -NonInteractive -Command \"{ps}\"", timeoutMs: 10000);
         if (rc == 0)
         {
             var aliasNote = string.IsNullOrWhiteSpace(physicalAlias) ? "all physical adapters" : $"all physical adapters (active: '{physicalAlias}')";
-            log?.Invoke($"[KillSwitch] Verified all-adapter firewall kill switch armed across {aliasNote} ({v4List.Count} VPN endpoint IP(s) + LAN/Wintun 198.18.0.1 allowed).");
+            log?.Invoke($"[KillSwitch] Verified atomic all-adapter firewall kill switch armed across {aliasNote} ({v4List.Count} VPN endpoint IP(s) + LAN/Wintun 198.18.0.1 allowed).");
             return true;
         }
 
@@ -561,13 +592,31 @@ public static class WindowsNetworkCleaner
         return false;
     }
 
-    public static bool HasActiveKillSwitchRule()
+    public static bool HasActiveKillSwitchRule() => InspectProtectionLocks().KillSwitchActive;
+
+    /// <summary>
+    /// Inspects ALL XGate firewall locks (Kill Switch, IPv6 block, Strict DNS/STUN rules) and
+    /// pre-change network backup state in a single fast PowerShell query.
+    /// </summary>
+    public static ProtectionLockState InspectProtectionLocks()
     {
-        if (!IsAdministrator()) return false;
-        var (rc, output) = RunHiddenSyncWithResult("powershell.exe",
-            $"-NoProfile -NonInteractive -Command \"(Get-NetFirewallRule -Name '{KillSwitchFwPrefix}Block-Out' -ErrorAction SilentlyContinue | Select-Object -First 1).Name\"",
-            timeoutMs: 6000);
-        return rc == 0 && output.Contains($"{KillSwitchFwPrefix}Block-Out", StringComparison.OrdinalIgnoreCase);
+        bool hasBackup = false;
+        try { hasBackup = File.Exists(BackupFilePath); } catch { }
+        if (!IsAdministrator())
+            return new ProtectionLockState(false, false, false, hasBackup);
+
+        string ps =
+            $"$names = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.Enabled -eq 'True' -and ($_.Name -like 'XGate-*' -or $_.DisplayName -eq '{Ipv6BlockFwRule}') }} | ForEach-Object {{ $_.Name }}); " +
+            $"$names -join ','";
+        var (rc, output) = RunHiddenSyncWithResult("powershell.exe", $"-NoProfile -NonInteractive -Command \"{ps}\"", timeoutMs: 7000);
+        if (rc != 0)
+            return new ProtectionLockState(false, false, false, hasBackup);
+
+        var tokens = output.Split([',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        bool ks = tokens.Any(t => t.Equals($"{KillSwitchFwPrefix}Block-Out", StringComparison.OrdinalIgnoreCase));
+        bool v6 = tokens.Any(t => t.Equals(Ipv6BlockFwRule, StringComparison.OrdinalIgnoreCase));
+        bool strict = tokens.Any(t => t.StartsWith(StrictFwPrefix, StringComparison.OrdinalIgnoreCase));
+        return new ProtectionLockState(ks, v6, strict, hasBackup);
     }
 
     public static void RemoveKillSwitch()
@@ -658,30 +707,52 @@ public static class WindowsNetworkCleaner
         }
         catch { }
 
-        // 2. Disable Teredo/ISATAP/6to4 & IPv6 binding on active physical NIC
+        // 2. Disable Teredo/ISATAP/6to4
         RunHiddenSync("netsh.exe", "interface teredo set state disabled");
         RunHiddenSync("netsh.exe", "interface isatap set state disabled");
         RunHiddenSync("netsh.exe", "interface 6to4 set state disabled");
-        if (!string.IsNullOrWhiteSpace(physicalAlias))
-        {
-            var esc = physicalAlias.Replace("'", "''");
-            RunHiddenSync("powershell.exe", $"-NoProfile -NonInteractive -Command \"Disable-NetAdapterBinding -Name '{esc}' -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue\"");
-        }
 
         // 3. Browser anti-leak policies (backed up above — exact restore on disconnect/uninstall)
         ApplyBrowserAntiLeakPolicies(enable: true, snapshotBackup: false);
 
-        // 4. All-Physical-Adapter Firewall Leak-Lock (excludes Wintun 198.18.0.1 so network switches never leak)
-        RemoveStrictFirewallRules();
-        const string nonTunLocalExpr = "'0.0.0.0-198.18.0.0','198.18.0.2-255.255.255.255'";
-        string ps =
-            $"New-NetFirewallRule -Name '{StrictFwPrefix}DNS-UDP' -DisplayName 'XGate Strict DNS UDP Block' -Direction Outbound -Action Block -Protocol UDP -RemotePort 53,5353,5355 -LocalAddress {nonTunLocalExpr} -Profile Any -ErrorAction SilentlyContinue | Out-Null; " +
-            $"New-NetFirewallRule -Name '{StrictFwPrefix}DNS-TCP' -DisplayName 'XGate Strict DNS/DoT TCP Block' -Direction Outbound -Action Block -Protocol TCP -RemotePort 53,853 -LocalAddress {nonTunLocalExpr} -Profile Any -ErrorAction SilentlyContinue | Out-Null; " +
-            $"New-NetFirewallRule -Name '{StrictFwPrefix}STUN-UDP' -DisplayName 'XGate Strict WebRTC STUN Block' -Direction Outbound -Action Block -Protocol UDP -RemotePort 3478,3479,5349,19302-19309 -LocalAddress {nonTunLocalExpr} -Profile Any -ErrorAction SilentlyContinue | Out-Null;";
-        RunHiddenSync("powershell.exe", $"-NoProfile -NonInteractive -Command \"{ps}\"", timeoutMs: 8000);
+        // 4. Batched single PowerShell call: disable IPv6 binding on active physical NIC + arm/update atomic all-adapter Strict firewall rules!
+        ApplyStrictFirewallRules(physicalAlias, disableIpv6OnAlias: true, log: log);
 
         RunHiddenSync("ipconfig.exe", "/flushdns");
         log?.Invoke($"[Strict] Anti-Leak Lock enabled on '{physicalAlias}' (original settings backed up for exact restore).");
+    }
+
+    /// <summary>
+    /// Atomically creates or updates the all-adapter Strict DNS/DoT/STUN firewall rules in-place
+    /// (zero delete-then-recreate gap) using WFP-valid unicast LocalAddress ranges.
+    /// </summary>
+    public static bool ApplyStrictFirewallRules(string? physicalAlias = null, bool disableIpv6OnAlias = false, Action<string>? log = null)
+    {
+        if (!IsAdministrator()) return false;
+        var nicCmd = disableIpv6OnAlias && !string.IsNullOrWhiteSpace(physicalAlias)
+            ? $"Disable-NetAdapterBinding -Name '{physicalAlias.Replace("'", "''")}' -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue; "
+            : "";
+
+        string ps =
+            $"$ErrorActionPreference='Stop'; {nicCmd}" +
+            $"function Set-OrNewRule($n,$d,$proto,$ports) {{ " +
+            $"  if (Get-NetFirewallRule -Name $n -ErrorAction SilentlyContinue) {{ " +
+            $"    Set-NetFirewallRule -Name $n -Enabled True -Direction Outbound -Action Block -Protocol $proto -RemotePort $ports -LocalAddress {NonTunLocalIpv4Expr} -Profile Any | Out-Null " +
+            $"  }} else {{ " +
+            $"    New-NetFirewallRule -Name $n -DisplayName $d -Direction Outbound -Action Block -Protocol $proto -RemotePort $ports -LocalAddress {NonTunLocalIpv4Expr} -Profile Any | Out-Null " +
+            $"  }} " +
+            $"}}; " +
+            $"Set-OrNewRule '{StrictFwPrefix}DNS-UDP' 'XGate Strict DNS UDP Block' 'UDP' @('53','5353','5355'); " +
+            $"Set-OrNewRule '{StrictFwPrefix}DNS-TCP' 'XGate Strict DNS/DoT TCP Block' 'TCP' @('53','853'); " +
+            $"Set-OrNewRule '{StrictFwPrefix}STUN-UDP' 'XGate Strict WebRTC STUN Block' 'UDP' @('3478','3479','5349','19302-19309'); " +
+            $"$cnt = @(Get-NetFirewallRule -Name '{StrictFwPrefix}*' | Where-Object {{ $_.Enabled -eq 'True' }}).Count; if ($cnt -lt 3) {{ exit 1 }}";
+        var (rc, output) = RunHiddenSyncWithResult("powershell.exe", $"-NoProfile -NonInteractive -Command \"{ps}\"", timeoutMs: 10000);
+        if (rc != 0)
+        {
+            log?.Invoke($"[Strict] WARNING: failed to apply Strict firewall rules (rc={rc}): {output}");
+            return false;
+        }
+        return true;
     }
 
     public static void DisableStrictPrivacyLocks(string? physicalAlias, bool restoreBrowserPolicies = true, Action<string>? log = null)

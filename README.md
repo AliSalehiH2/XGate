@@ -18,21 +18,21 @@ True OS-level Windows VPN client built on **Xray-core**, **tun2socks**, and **Wi
 *Screenshots use placeholder addresses (`0.0.0.0` / `example.com`).*
 
 ## Features
-- **True Wintun TUN mode:** OS-level routing independent of WinINet/WinHTTP/proxy env vars — preserves your Windows settings at startup and backs up / restores original settings on disconnect or uninstall.
-- **Firewall Kill Switch + IPv6 Leak Block:** Blocks outbound global IPv6 (`2000::/3`) in all modes so IPv6 never leaks outside the IPv4 Wintun tunnel, and arms a physical-uplink firewall kill switch in Global & Strict modes that stays locked if the tunnel drops unexpectedly until recovery or manual disconnect.
-- **Kernel Bypass IR:** Installs non-persistent Win32 `CreateIpForwardEntry2` routes for `geoip:ir` so domestic traffic (including multi-stream downloads) exits your NIC directly at MTU 1500.
+- **True Wintun TUN mode:** OS-level routing (MTU 1420, 1 MB per-socket buffers) independent of WinINet/WinHTTP/proxy env vars — preserves your Windows settings at startup and backs up / restores original settings on disconnect or uninstall.
+- **All-Adapter Atomic Kill Switch + IPv6 Leak Block:** Blocks outbound global IPv6 (`2000::/3`) in all modes, and arms an all-adapter firewall kill switch (`Set-NetFirewallRule` atomic updates with zero switch gap) in Global & Strict modes that stays locked across network changes, failed switches, or crashes until you reconnect or explicitly click **Release Kill Switch**.
+- **Kernel Bypass IR:** Installs non-persistent Win32 `CreateIpForwardEntry2` routes for `geoip:ir` (with CIDR hijack bounds) so domestic traffic exits your NIC directly at MTU 1500.
 - **Strict Anti-Leak mode:** Reversible WebRTC STUN, DoT, LLMNR/SMHNR, IPv6, browser DoH, and QUIC hardening with pre-change registry backup and exact restore on disconnect/uninstall.
-- **Admin-Locked Core Updates:** Background SHA-256 verified refresh for `XTLS/Xray-core`, `tun2socks`, and `Chocolate4U/Iran-v2ray-rules` stored strictly in an ACL-locked `%ProgramData%\XGate\core` directory (`SYSTEM` + `Administrators` write-only), verified by extracted binary SHA-256 before execution.
+- **Signed In-App Updates & Protected Core/Geo Storage:** In-app updates verify an **offline-held ECDSA P-256 signature** pinned in `XGate.Core` plus SHA-256 over strict HTTPS. Pure data Iran Geo rules (`geoip.dat`/`geosite.dat`) refresh automatically every 7 days into Admin-locked `%ProgramData%\XGate\geo` (SHA-256 + CIDR-bounded), while `xray.exe` and `tun2socks.exe` only update manually when you click **Check Updates**.
 - **Network Doctor:** 15 automated Windows/ISP checks with bilingual (EN/FA) verdict summary, 1-click fixes, and privacy-safe report export (automatically redacts your real IP when disconnected).
-- **Protocols:** `VLESS` (Reality/TLS/`ws`/`httpupgrade`/`grpc`/`xhttp`, Xray 26+ `pcs`/`vcn`), `Shadowsocks` (incl. `2022-blake3-*`), `Trojan`, and `VMess`.
+- **Protocols:** `VLESS` (Reality/TLS/`ws`/`httpupgrade`/`grpc`/`xhttp`, Xray 26+ `pcs`/`vcn`), `Shadowsocks` (incl. `2022-blake3-*`), `Trojan`, and `VMess` (warns before connecting to plaintext `security=none` links).
 - **UI:** Matte obsidian interface with a horizontal Iran tricolour bezel, horizontal Lion & Sun flag pip, and GPU-cached counter-rotating Persian Shamsa astrolabe connecting animation (fully off-UI-thread transitions).
 
 ## Security & Verification
-- **Strict TLS everywhere:** Every HTTP client (`CoreHttp`) enforces standard Windows OS certificate validation across app updates, core updates, geo rules, subscriptions, latency benchmarks, tunnel probes, and diagnostics — zero `RemoteCertificateValidationCallback` bypasses anywhere (enforced by automated tests in CI). Plain `http://` subscription URLs are blocked by default.
-- **Privilege-boundary protection:** Updated core binaries and patch staging use ACL-locked `%ProgramData%\XGate\` directories (`Administrators` & `SYSTEM` write-only; non-elevated users read-only) plus SHA-256 pinning prior to launch.
-- **Encrypted local state:** `state.json` (subscription URLs, UUIDs, Shadowsocks keys) is encrypted at rest with Windows DPAPI (`CurrentUser` scope).
-- **Zero bundled servers or telemetry:** No hardcoded server IPs, credentials, analytics SDKs, or personal domains.
-- **Release binaries note:** Community release installers are **currently unsigned** (Windows SmartScreen may prompt). Every GitHub Release publishes exact SHA-256 checksums, and you can build from source or verify locally (`Get-FileHash`) and scan on [VirusTotal](https://www.virustotal.com/).
+- **Strict TLS everywhere:** Every HTTP client (`CoreHttp`) enforces standard Windows OS certificate validation across app updates, core updates, geo rules, subscriptions, latency benchmarks, tunnel probes, and diagnostics — zero `RemoteCertificateValidationCallback` bypasses anywhere (enforced by CI). Plain `http://` subscription URLs are blocked by default.
+- **Cryptographic in-app updates:** In-app patches and installers must pass pinned offline **ECDSA P-256** signature verification + SHA-256 verification before extraction or execution.
+- **Privilege-boundary protection:** Runtime configs, core binaries, geo rules, and staged updates use Admin-owned, ACL-locked `%ProgramData%\XGate\` directories (`Administrators` & `SYSTEM` write-only; `runtime\` no-user-read) with anti-symlink checks.
+- **Encrypted local state:** `state.json` (subscription URLs, UUIDs, Shadowsocks keys) is encrypted at rest with Windows DPAPI (`CurrentUser`), and damaged files are backed up rather than silently overwritten.
+- **Official downloads & Authenticode notice:** Only download releases from `https://github.com/AliSalehiH2/XGate/releases` — never from unofficial mirrors. Windows installers do not currently carry a paid commercial Authenticode certificate (SmartScreen may prompt on first install); verify the published SHA-256 checksum or build from source. See [SECURITY.md](SECURITY.md) for full details.
 
 ## Build & Test
 Requirements: **.NET 10 SDK** (Windows x64) and optionally **Inno Setup 6**.

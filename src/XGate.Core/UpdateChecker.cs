@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace XGate.Core;
@@ -12,10 +13,12 @@ public sealed class WindowsUpdateManifest
     public string DownloadUrl { get; set; } = "";
     public long SizeBytes { get; set; }
     public string Sha256 { get; set; } = "";
-    // Tiny delta self-update zip (~1 MB: only XGate.* app files, no 80 MB .NET runtime reinstall!)
+    public string SetupSignature { get; set; } = "";
+    // Tiny delta self-update zip (~2 MB: only XGate.* app files, no 80 MB .NET runtime reinstall!)
     public string PatchUrl { get; set; } = "";
     public long PatchSizeBytes { get; set; }
     public string PatchSha256 { get; set; } = "";
+    public string PatchSignature { get; set; } = "";
     public string Changelog { get; set; } = "";
 
     public bool HasPatch =>
@@ -29,6 +32,51 @@ public static class UpdateChecker
     public static string CurrentVersion { get; } = ResolveAssemblyVersion();
     public const string ManifestUrl = "https://github.com/AliSalehiH2/XGate/releases/latest/download/version.json";
     public const string DownloadPageUrl = "https://github.com/AliSalehiH2/XGate/releases/latest";
+
+    /// <summary>
+    /// Offline-held ECDSA P-256 release signing public key pinned directly into XGate.Core.
+    /// Even if the GitHub account or release server were compromised, an attacker without the
+    /// offline private key cannot forge a patch or installer accepted by in-app updates.
+    /// </summary>
+    public const string PinnedReleasePublicKeyPem = """
+        -----BEGIN PUBLIC KEY-----
+        MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEiH7EnMnOIQtYcrL3jtIM1UGk8qCp
+        3299F3CNEz/0POrYL8b2tfV5Z6B/+iJX+zZhwkAabCRF2T3Fp3AScBpmjA==
+        -----END PUBLIC KEY-----
+        """;
+
+    public static string BuildCanonicalPayload(string artifactKind, string version, string sha256Hex, long sizeBytes) =>
+        $"xgate-{artifactKind}-v1|{version.Trim()}|{sha256Hex.Trim().ToLowerInvariant()}|{sizeBytes}";
+
+    public static bool VerifyArtifactSignature(
+        string artifactKind,
+        string version,
+        string sha256Hex,
+        long sizeBytes,
+        string? base64DerSignature,
+        string? publicKeyPem = null)
+    {
+        if (string.IsNullOrWhiteSpace(version) ||
+            string.IsNullOrWhiteSpace(sha256Hex) ||
+            sizeBytes <= 0 ||
+            string.IsNullOrWhiteSpace(base64DerSignature))
+        {
+            return false;
+        }
+
+        try
+        {
+            var payload = Encoding.UTF8.GetBytes(BuildCanonicalPayload(artifactKind, version, sha256Hex, sizeBytes));
+            var sigBytes = Convert.FromBase64String(base64DerSignature.Trim());
+            using var ecdsa = ECDsa.Create();
+            ecdsa.ImportFromPem(publicKeyPem ?? PinnedReleasePublicKeyPem);
+            return ecdsa.VerifyData(payload, sigBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     private static string ResolveAssemblyVersion()
     {
@@ -80,8 +128,13 @@ public static class UpdateChecker
         Directory.CreateDirectory(payloadDir);
         var zipPath = Path.Combine(stageRoot, $"XGate-Patch-{SanitizeFileSegment(manifest.Version)}.zip");
 
-        await DownloadFileVerifiedAsync(manifest.PatchUrl, manifest.PatchSizeBytes, manifest.PatchSha256, zipPath, progress, ct);
-        ZipFile.ExtractToDirectory(zipPath, payloadDir, overwriteFiles: true);
+        var (actualSha, actualSize) = await DownloadFileVerifiedAsync(manifest.PatchUrl, manifest.PatchSizeBytes, manifest.PatchSha256, zipPath, progress, ct);
+        if (!VerifyArtifactSignature("patch", manifest.Version, actualSha, actualSize, manifest.PatchSignature))
+        {
+            try { File.Delete(zipPath); } catch { }
+            throw new CryptographicException("In-app patch failed offline ECDSA P-256 release signature verification. Refusing to apply untrusted update.");
+        }
+        await ZipFile.ExtractToDirectoryAsync(zipPath, payloadDir, overwriteFiles: true, ct);
         try { File.Delete(zipPath); } catch { }
 
         if (!File.Exists(Path.Combine(payloadDir, "XGate.exe")) ||
@@ -177,11 +230,16 @@ try {{
         var fileName = $"XGate-Setup-{SanitizeFileSegment(manifest.Version)}.exe";
         var destPath = Path.Combine(updateDir, fileName);
 
-        await DownloadFileVerifiedAsync(manifest.DownloadUrl, manifest.SizeBytes, manifest.Sha256, destPath, progress, ct);
+        var (actualSha, actualSize) = await DownloadFileVerifiedAsync(manifest.DownloadUrl, manifest.SizeBytes, manifest.Sha256, destPath, progress, ct);
+        if (!VerifyArtifactSignature("setup", manifest.Version, actualSha, actualSize, manifest.SetupSignature))
+        {
+            try { File.Delete(destPath); } catch { }
+            throw new CryptographicException("Installer failed offline ECDSA P-256 release signature verification. Refusing to launch untrusted update.");
+        }
         return destPath;
     }
 
-    private static async Task DownloadFileVerifiedAsync(
+    private static async Task<(string Sha256, long SizeBytes)> DownloadFileVerifiedAsync(
         string url,
         long fallbackTotalBytes,
         string expectedSha256,
@@ -189,16 +247,19 @@ try {{
         IProgress<double>? progress,
         CancellationToken ct)
     {
+        if (string.IsNullOrWhiteSpace(expectedSha256) || expectedSha256.Trim().Length != 64)
+            throw new InvalidDataException("Update manifest is missing a valid 64-character SHA-256 checksum.");
+
         using var http = CreateDirectClient(TimeSpan.FromMinutes(10));
         using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
         resp.EnsureSuccessStatusCode();
 
         var total = resp.Content.Headers.ContentLength ?? fallbackTotalBytes;
+        long readTotal = 0;
         await using (var src = await resp.Content.ReadAsStreamAsync(ct))
         await using (var dst = File.Create(destPath))
         {
             var buffer = new byte[81920];
-            long readTotal = 0;
             int read;
             while ((read = await src.ReadAsync(buffer, ct)) > 0)
             {
@@ -208,16 +269,14 @@ try {{
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(expectedSha256))
+        await using var fs = File.OpenRead(destPath);
+        var actualHash = Convert.ToHexString(await SHA256.HashDataAsync(fs, ct)).ToLowerInvariant();
+        if (!string.Equals(actualHash, expectedSha256.Trim(), StringComparison.OrdinalIgnoreCase))
         {
-            await using var fs = File.OpenRead(destPath);
-            var actualHash = Convert.ToHexString(await SHA256.HashDataAsync(fs, ct)).ToLowerInvariant();
-            if (!string.Equals(actualHash, expectedSha256.Trim(), StringComparison.OrdinalIgnoreCase))
-            {
-                try { File.Delete(destPath); } catch { }
-                throw new InvalidDataException($"SHA-256 verification failed! Expected {expectedSha256}, got {actualHash}.");
-            }
+            try { File.Delete(destPath); } catch { }
+            throw new InvalidDataException($"SHA-256 verification failed! Expected {expectedSha256}, got {actualHash}.");
         }
+        return (actualHash, readTotal);
     }
 
     public static void LaunchInstaller(string exePath)
