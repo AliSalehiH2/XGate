@@ -467,6 +467,50 @@ Console.WriteLine("\n=== 8. Behavioral Hardening (GeoIP Bounds, Runtime Dir, Orb
     TrueVpnEngine.EnforceProtectionPreconditions(ipv6LeakBlockArmed: true, killSwitchRequired: false, killSwitchArmed: false, strictRequired: false, strictArmed: false);
     Assert(true, "Fail-closed: allows connection when optional Kill Switch is disabled and IPv6 block is armed");
 
+    // Behavioral check: Disconnect outcome propagation (never falsely claims Disconnected on WFP removal failure!)
+    var (dState1, dKs1, dWarn1) = TrueVpnEngine.EvaluateDisconnectOutcome(true, false, true, true);
+    Assert(dState1 == EngineState.ConnectionLost && dKs1 && !string.IsNullOrWhiteSpace(dWarn1),
+        "Failed WFP Kill Switch removal preserves ConnectionLost + KillSwitchStillActive + explicit warning");
+    var (dState2, dKs2, dWarn2) = TrueVpnEngine.EvaluateDisconnectOutcome(true, true, true, false);
+    Assert(dState2 == EngineState.Disconnected && !dKs2 && !string.IsNullOrWhiteSpace(dWarn2),
+        "Partial Windows backup restore surfaces explicit warning while reporting tunnel closed");
+    var (dState3, dKs3, dWarn3) = TrueVpnEngine.EvaluateDisconnectOutcome(true, true, true, true);
+    Assert(dState3 == EngineState.Disconnected && !dKs3 && dWarn3 == null,
+        "Verified WFP removal + verified backup restore yields clean Disconnected state");
+
+    // Behavioral check: Expected WFP filter-key sets (13 with UDP, 12 without UDP)
+    Assert(WfpKillSwitch.GetExpectedFilterKeys(allowUdpToServer: true).Count == 13 &&
+           WfpKillSwitch.GetExpectedFilterKeys(allowUdpToServer: false).Count == 12,
+        "WfpKillSwitch defines exact 13-key (TCP+UDP) and 12-key (TCP-only) filter sets");
+
+    // Behavioral check: Non-admin WFP query returns Unknown (NEVER falsely Inactive!)
+    if (!WindowsNetworkCleaner.IsAdministrator())
+    {
+        var nonAdmStatus = WfpKillSwitch.QueryStatus();
+        Assert(nonAdmStatus.Status == WfpLockStatus.Unknown,
+            "WfpKillSwitch.QueryStatus returns Unknown (never Inactive) when BFE cannot be queried");
+    }
+
+    // Behavioral check: Exact RegistryValueKind preservation in backup serialization (ExpandString, MultiString, QWord)
+    var tmpKindBak = Path.Combine(Path.GetTempPath(), $"xg_kind_bak_{Guid.NewGuid():N}.json");
+    try
+    {
+        var kb = new WindowsNetworkBackup();
+        kb.HkcuValues[@"Software\Test|Exp"] = new RegistryValueBackup { Existed = true, Kind = "ExpandString", StringValue = "%USERPROFILE%\\pac" };
+        kb.HkcuValues[@"Software\Test|Multi"] = new RegistryValueBackup { Existed = true, Kind = "MultiString", MultiStringValue = ["a", "b"] };
+        kb.HkcuValues[@"Software\Test|Q"] = new RegistryValueBackup { Existed = true, Kind = "QWord", QwordValue = 9_000_000_000L };
+        WindowsNetworkCleaner.SaveBackup(kb, tmpKindBak);
+        var kb2 = WindowsNetworkCleaner.LoadOrCreateBackup(tmpKindBak);
+        Assert(kb2.HkcuValues[@"Software\Test|Exp"].Kind == "ExpandString" &&
+               kb2.HkcuValues[@"Software\Test|Multi"].MultiStringValue?.SequenceEqual(["a", "b"]) == true &&
+               kb2.HkcuValues[@"Software\Test|Q"].QwordValue == 9_000_000_000L,
+            "WindowsNetworkBackup preserves ExpandString, MultiString, and QWord registry types");
+    }
+    finally
+    {
+        try { File.Delete(tmpKindBak); } catch { }
+    }
+
     // Behavioral check: Subscription redirect downgrade rejection & node count cap
     AssertThrows<InvalidOperationException>(
         () => SubscriptionParser.ValidateRedirectTarget(new Uri("https://example.com/sub"), new Uri("http://example.com/sub"), allowInsecureHttp: false),
@@ -624,30 +668,39 @@ if (WindowsNetworkCleaner.IsAdministrator())
     var ipC = IPAddress.Parse("198.51.100.99");
     var probeAppExe = File.Exists(xrayExe) ? xrayExe : SystemTools.PowerShellExe;
 
-    // Phase A: Fast (<50ms) Native WFP BFE lifecycle test so CI runner network is only blocked for milliseconds!
+    // Phase A: Fast (<50ms) Native WFP BFE lifecycle test (exact filter-key verification + DoH bootstrap + 3-state status!)
     try
     {
         Assert(WfpKillSwitch.Enable(probeAppExe, ipA, 2053, allowUdpToServer: true, log: Console.WriteLine),
-            "LIVE NATIVE WFP: WfpKillSwitch.Enable armed kernel BFE filters (app + active IP:port only)");
-        int count1 = WfpKillSwitch.GetActiveFilterCount();
-        Assert(count1 == 13,
-            $"LIVE NATIVE WFP: BFE filter enumeration confirmed {count1}/13 active XGate filters");
+            "LIVE NATIVE WFP: WfpKillSwitch.Enable armed & verified exact 13/13 BFE filter keys");
+        var q1 = WfpKillSwitch.QueryStatus();
+        Assert(q1.Status == WfpLockStatus.Active && WfpKillSwitch.GetExpectedFilterKeys(true).SetEquals(q1.ActiveFilterKeys),
+            $"LIVE NATIVE WFP: QueryStatus returned Active with exact 13/13 filter keys");
+
+        // Test XGate-only DoH bootstrap filter add + remove while Kill Switch stays active!
+        Assert(WfpKillSwitch.EnableBootstrapDoH(probeAppExe, Console.WriteLine),
+            "LIVE NATIVE WFP: EnableBootstrapDoH added XGate-only 1.1.1.1/8.8.8.8:443 permits");
+        Assert(WfpKillSwitch.QueryStatus().ActiveFilterKeys.Count == 15,
+            "LIVE NATIVE WFP: BFE confirmed 15 active filters (13 KS + 2 DoH bootstrap)");
+        WfpKillSwitch.RemoveBootstrapDoH();
+        Assert(WfpKillSwitch.QueryStatus().ActiveFilterKeys.Count == 13,
+            "LIVE NATIVE WFP: RemoveBootstrapDoH cleanly removed temporary DoH permits while keeping 13 KS filters");
 
         Assert(WfpKillSwitch.Enable(probeAppExe, ipC, 443, allowUdpToServer: false, log: Console.WriteLine),
-            "LIVE NATIVE WFP: Atomic kernel transaction server switch succeeded with zero gap");
-        int count2 = WfpKillSwitch.GetActiveFilterCount();
-        Assert(count2 == 12,
-            $"LIVE NATIVE WFP: Old filters replaced atomically ({count1} -> {count2} filters when UDP disabled)");
-        Assert(WfpKillSwitch.HasActiveFilters(),
-            "LIVE NATIVE WFP: HasActiveFilters returns true while armed");
+            "LIVE NATIVE WFP: Atomic kernel transaction server switch verified exact 12/12 filter keys");
+        var q2 = WfpKillSwitch.QueryStatus();
+        Assert(q2.Status == WfpLockStatus.Active && WfpKillSwitch.GetExpectedFilterKeys(false).SetEquals(q2.ActiveFilterKeys),
+            $"LIVE NATIVE WFP: Exact 12/12 TCP-only filter keys matched after atomic swap");
     }
     finally
     {
-        WfpKillSwitch.Remove(Console.WriteLine);
+        bool removed = WfpKillSwitch.Remove(Console.WriteLine);
+        Assert(removed, "LIVE NATIVE WFP: WfpKillSwitch.Remove returned verified true");
     }
 
-    Assert(!WfpKillSwitch.HasActiveFilters() && WfpKillSwitch.GetActiveFilterCount() == 0,
-        "LIVE NATIVE WFP: WfpKillSwitch.Remove cleanly deleted all kernel BFE filters, sublayer & provider");
+    var qAfter = WfpKillSwitch.QueryStatus();
+    Assert(qAfter.Status == WfpLockStatus.Inactive && qAfter.ActiveFilterKeys.Count == 0,
+        "LIVE NATIVE WFP: QueryStatus positively confirmed Inactive (0 filters remaining)");
 
     // Phase B: Live IPv6 leak-block + Strict firewall rules + unified InspectProtectionLocks()
     try

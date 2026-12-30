@@ -11,8 +11,8 @@ public partial class App : System.Windows.Application
     {
         if (e.Args.Any(a => string.Equals(a, "--cleanup-uninstall", StringComparison.OrdinalIgnoreCase)))
         {
-            WindowsNetworkCleaner.CleanupAllOnUninstall();
-            Shutdown(0);
+            bool cleanOk = WindowsNetworkCleaner.CleanupAllOnUninstall();
+            Shutdown(cleanOk ? 0 : 1);
             return;
         }
 

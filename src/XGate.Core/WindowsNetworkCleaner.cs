@@ -40,12 +40,16 @@ public sealed record ProxyPollutionReport(
 public sealed record PhysicalUplink(int IfIndex, string Alias, string Gateway, string LocalIpv4);
 
 public sealed record ProtectionLockState(
-    bool KillSwitchActive,
+    WfpLockStatus WfpStatus,
+    bool LegacyKillSwitchActive,
     bool Ipv6BlockActive,
     bool StrictRulesActive,
-    bool HasPendingNetworkBackup)
+    bool HasPendingNetworkBackup,
+    string? WfpQueryError = null)
 {
-    public bool HasAnyLock => KillSwitchActive || Ipv6BlockActive || StrictRulesActive || HasPendingNetworkBackup;
+    public bool KillSwitchActive => WfpStatus == WfpLockStatus.Active || LegacyKillSwitchActive;
+    public bool IsWfpUnknown => WfpStatus == WfpLockStatus.Unknown;
+    public bool HasAnyLock => KillSwitchActive || IsWfpUnknown || Ipv6BlockActive || StrictRulesActive || HasPendingNetworkBackup;
 }
 
 public sealed class RegistryValueBackup
@@ -53,7 +57,9 @@ public sealed class RegistryValueBackup
     public bool Existed { get; set; }
     public string Kind { get; set; } = "";
     public string? StringValue { get; set; }
+    public string[]? MultiStringValue { get; set; }
     public int? DwordValue { get; set; }
+    public long? QwordValue { get; set; }
     public string? Base64BinaryValue { get; set; }
 }
 
@@ -251,8 +257,10 @@ public static class WindowsNetworkCleaner
                 Existed = true,
                 Kind = kind.ToString(),
                 DwordValue = kind == RegistryValueKind.DWord ? Convert.ToInt32(val, CultureInfo.InvariantCulture) : null,
+                QwordValue = kind == RegistryValueKind.QWord ? Convert.ToInt64(val, CultureInfo.InvariantCulture) : null,
                 Base64BinaryValue = kind == RegistryValueKind.Binary && val is byte[] bytes ? Convert.ToBase64String(bytes) : null,
-                StringValue = kind is not RegistryValueKind.DWord and not RegistryValueKind.Binary ? val.ToString() : null
+                MultiStringValue = kind == RegistryValueKind.MultiString && val is string[] arr ? arr : null,
+                StringValue = kind is RegistryValueKind.String or RegistryValueKind.ExpandString ? val.ToString() : null
             };
         }
         catch
@@ -295,6 +303,13 @@ public static class WindowsNetworkCleaner
                         if (rb == null || Convert.ToInt32(rb, CultureInfo.InvariantCulture) != entry.DwordValue.Value)
                             failures.Add($"{hiveLabel}\\{subKey}|{valueName} (DWORD mismatch)");
                     }
+                    else if (entry.QwordValue.HasValue && string.Equals(entry.Kind, nameof(RegistryValueKind.QWord), StringComparison.OrdinalIgnoreCase))
+                    {
+                        k.SetValue(valueName, entry.QwordValue.Value, RegistryValueKind.QWord);
+                        var rb = k.GetValue(valueName);
+                        if (rb == null || Convert.ToInt64(rb, CultureInfo.InvariantCulture) != entry.QwordValue.Value)
+                            failures.Add($"{hiveLabel}\\{subKey}|{valueName} (QWORD mismatch)");
+                    }
                     else if (!string.IsNullOrEmpty(entry.Base64BinaryValue) && string.Equals(entry.Kind, nameof(RegistryValueKind.Binary), StringComparison.OrdinalIgnoreCase))
                     {
                         var expectedBytes = Convert.FromBase64String(entry.Base64BinaryValue);
@@ -303,12 +318,23 @@ public static class WindowsNetworkCleaner
                         if (rb == null || !rb.SequenceEqual(expectedBytes))
                             failures.Add($"{hiveLabel}\\{subKey}|{valueName} (Binary mismatch)");
                     }
+                    else if (entry.MultiStringValue != null && string.Equals(entry.Kind, nameof(RegistryValueKind.MultiString), StringComparison.OrdinalIgnoreCase))
+                    {
+                        k.SetValue(valueName, entry.MultiStringValue, RegistryValueKind.MultiString);
+                        var rb = k.GetValue(valueName) as string[];
+                        if (rb == null || !rb.SequenceEqual(entry.MultiStringValue, StringComparer.Ordinal))
+                            failures.Add($"{hiveLabel}\\{subKey}|{valueName} (MultiString mismatch)");
+                    }
                     else if (entry.StringValue != null)
                     {
-                        k.SetValue(valueName, entry.StringValue, RegistryValueKind.String);
+                        var targetKind = string.Equals(entry.Kind, nameof(RegistryValueKind.ExpandString), StringComparison.OrdinalIgnoreCase)
+                            ? RegistryValueKind.ExpandString
+                            : RegistryValueKind.String;
+                        k.SetValue(valueName, entry.StringValue, targetKind);
                         var rb = k.GetValue(valueName, null, RegistryValueOptions.DoNotExpandEnvironmentNames)?.ToString();
-                        if (!string.Equals(rb, entry.StringValue, StringComparison.Ordinal))
-                            failures.Add($"{hiveLabel}\\{subKey}|{valueName} (String mismatch)");
+                        var actualKind = k.GetValueKind(valueName);
+                        if (!string.Equals(rb, entry.StringValue, StringComparison.Ordinal) || actualKind != targetKind)
+                            failures.Add($"{hiveLabel}\\{subKey}|{valueName} ({targetKind} mismatch)");
                     }
                 }
             }
@@ -650,10 +676,10 @@ public static class WindowsNetworkCleaner
         return false;
     }
 
-    public static bool HasActiveKillSwitchRule() => WfpKillSwitch.HasActiveFilters() || InspectProtectionLocks().KillSwitchActive;
+    public static bool HasActiveKillSwitchRule() => InspectProtectionLocks().KillSwitchActive;
 
     /// <summary>
-    /// Inspects ALL XGate firewall locks (Native WFP Kill Switch, legacy Windows Firewall Kill Switch,
+    /// Inspects ALL XGate firewall locks (3-state Native WFP Kill Switch, legacy Windows Firewall Kill Switch,
     /// IPv6 block, Strict DNS/STUN rules) and pre-change network backup state.
     /// </summary>
     public static ProtectionLockState InspectProtectionLocks()
@@ -661,31 +687,36 @@ public static class WindowsNetworkCleaner
         bool hasBackup = false;
         try { hasBackup = File.Exists(BackupFilePath); } catch { }
         if (!IsAdministrator())
-            return new ProtectionLockState(false, false, false, hasBackup);
+            return new ProtectionLockState(WfpLockStatus.Unknown, false, false, false, hasBackup, "Not running as Administrator");
 
-        bool wfpKs = WfpKillSwitch.HasActiveFilters();
+        var wfp = WfpKillSwitch.QueryStatus();
 
         string ps =
             $"$names = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.Enabled -eq 'True' -and ($_.Name -like 'XGate-*' -or $_.DisplayName -eq '{Ipv6BlockFwRule}') }} | ForEach-Object {{ $_.Name }}); " +
             $"$names -join ','";
         var (rc, output) = RunHiddenSyncWithResult("powershell.exe", $"-NoProfile -NonInteractive -Command \"{ps}\"", timeoutMs: 7000);
         if (rc != 0)
-            return new ProtectionLockState(wfpKs, false, false, hasBackup);
+            return new ProtectionLockState(wfp.Status, false, false, false, hasBackup, wfp.Error);
 
         var tokens = output.Split([',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         bool legacyKs = tokens.Any(t => t.Equals($"{KillSwitchFwPrefix}Block-Out", StringComparison.OrdinalIgnoreCase));
         bool v6 = tokens.Any(t => t.Equals(Ipv6BlockFwRule, StringComparison.OrdinalIgnoreCase));
         bool strict = tokens.Any(t => t.StartsWith(StrictFwPrefix, StringComparison.OrdinalIgnoreCase));
-        return new ProtectionLockState(wfpKs || legacyKs, v6, strict, hasBackup);
+        return new ProtectionLockState(wfp.Status, legacyKs, v6, strict, hasBackup, wfp.Error);
     }
 
-    public static void RemoveKillSwitch(Action<string>? log = null)
+    /// <summary>
+    /// Removes both Native WFP Kill Switch filters and any legacy Windows Firewall Kill Switch rules.
+    /// Returns true ONLY if BFE positively confirms WfpLockStatus.Inactive.
+    /// </summary>
+    public static bool RemoveKillSwitch(Action<string>? log = null)
     {
-        if (!IsAdministrator()) return;
-        WfpKillSwitch.Remove(log);
+        if (!IsAdministrator()) return false;
+        bool wfpRemoved = WfpKillSwitch.Remove(log);
         RunHiddenSync("powershell.exe",
             $"-NoProfile -NonInteractive -Command \"Get-NetFirewallRule -Name '{KillSwitchFwPrefix}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue\"",
             timeoutMs: 6000);
+        return wfpRemoved;
     }
 
     public static List<string> BuildPublicRangesExcluding(IPAddress serverIp) =>
@@ -846,12 +877,13 @@ public static class WindowsNetworkCleaner
         log?.Invoke("[Strict] Anti-Leak Lock removed (firewall blocks cleared & original settings restored).");
     }
 
-    public static void CleanupAllOnUninstall(Action<string>? log = null)
+    public static bool CleanupAllOnUninstall(Action<string>? log = null)
     {
-        RemoveKillSwitch();
+        bool ksOk = RemoveKillSwitch(log);
         RemoveIpv6LeakBlock();
         RemoveStrictFirewallRules();
-        RestoreNetworkBackup(log);
+        bool restoreOk = RestoreNetworkBackup(log);
+        return ksOk && restoreOk;
     }
 
     public static void RemoveStrictFirewallRules()

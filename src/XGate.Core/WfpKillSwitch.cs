@@ -4,6 +4,15 @@ using System.Runtime.InteropServices;
 
 namespace XGate.Core;
 
+public enum WfpLockStatus
+{
+    Inactive,
+    Active,
+    Unknown
+}
+
+public sealed record WfpQueryResult(WfpLockStatus Status, HashSet<Guid> ActiveFilterKeys, string? Error = null);
+
 /// <summary>
 /// Native Windows Filtering Platform (WFP / fwpuclnt.dll) Kill Switch using the same
 /// high-priority dedicated-sublayer architecture as Mullvad VPN, ProtonVPN, and WireGuard for Windows.
@@ -15,6 +24,10 @@ namespace XGate.Core;
 ///   connecting to ONLY the active VPN server IPv4 address and port (TCP/UDP).
 /// - Permits Wintun tunnel local IP (198.18.0.1), loopback (IS_LOOPBACK), RFC1918/APIPA LAN &amp; DHCP.
 /// - Blocks ALL other outbound IPv4 and IPv6 traffic across ALL adapters (Wi-Fi, Ethernet, USB tether).
+/// - Verifies the EXACT expected filter-key set after commit and exposes three-state Active/Inactive/Unknown
+///   inspection so enumeration errors are never silently treated as Inactive.
+/// - Supports a narrow XGate.exe-only DoH bootstrap (1.1.1.1:443 / 8.8.8.8:443) for crash-recovery
+///   domain resolution under an active persistent Kill Switch without ever unlocking general traffic.
 /// </summary>
 public static class WfpKillSwitch
 {
@@ -59,20 +72,31 @@ public static class WfpKillSwitch
 
     private static readonly Guid[] KnownFilterKeys =
     [
-        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475701"),
-        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475702"),
-        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475703"),
-        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475704"),
-        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475705"),
-        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475706"),
-        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475707"),
-        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475708"),
-        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475709"),
-        new("7E4A1C2B-9D8E-4F3A-B6C5-10293847570A"),
-        new("7E4A1C2B-9D8E-4F3A-B6C5-10293847570B"),
-        new("7E4A1C2B-9D8E-4F3A-B6C5-10293847570C"),
-        new("7E4A1C2B-9D8E-4F3A-B6C5-10293847570D")
+        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475701"), // 0: Xray TCP -> Active Server
+        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475702"), // 1: Xray UDP -> Active Server (optional)
+        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475703"), // 2: Wintun Local IP
+        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475704"), // 3: Loopback v4
+        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475705"), // 4: Loopback v6
+        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475706"), // 5: LAN 10/8
+        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475707"), // 6: LAN 172.16/12
+        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475708"), // 7: LAN 192.168/16
+        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475709"), // 8: APIPA 169.254/16
+        new("7E4A1C2B-9D8E-4F3A-B6C5-10293847570A"), // 9: DHCPv4
+        new("7E4A1C2B-9D8E-4F3A-B6C5-10293847570B"), // 10: IPv6 Link-Local fe80::/10
+        new("7E4A1C2B-9D8E-4F3A-B6C5-10293847570C"), // 11: Block All Outbound v4
+        new("7E4A1C2B-9D8E-4F3A-B6C5-10293847570D")  // 12: Block All Outbound v6
     ];
+
+    private static readonly Guid BootstrapDoHCloudflareKey = new("7E4A1C2B-9D8E-4F3A-B6C5-1029384757E1");
+    private static readonly Guid BootstrapDoHGoogleKey = new("7E4A1C2B-9D8E-4F3A-B6C5-1029384757E2");
+
+    public static HashSet<Guid> GetExpectedFilterKeys(bool allowUdpToServer)
+    {
+        var set = new HashSet<Guid>(KnownFilterKeys);
+        if (!allowUdpToServer)
+            set.Remove(KnownFilterKeys[1]);
+        return set;
+    }
 
     /// <summary>
     /// Verifies native 64-bit Windows SDK 26100 WFP struct sizes &amp; offsets (tested in CI).
@@ -88,7 +112,7 @@ public static class WfpKillSwitch
     /// <summary>
     /// Arms or atomically updates the native WFP Kill Switch for the exact active Xray binary,
     /// server IPv4 address, and port. Returns true ONLY if the transaction commits AND read-back
-    /// enumeration confirms the filters are active in the Windows Base Filtering Engine (BFE).
+    /// enumeration confirms the EXACT expected filter-key set (12 or 13 keys) is active in BFE.
     /// </summary>
     public static bool Enable(
         string xrayExePath,
@@ -138,7 +162,7 @@ public static class WfpKillSwitch
 
                 EnsureProviderAndSubLayer(engine, allocs);
 
-                // Delete any prior XGate WFP filters inside this SAME transaction so switching has ZERO gap!
+                // Delete any prior XGate WFP filters (including any DoH bootstrap filters) inside this SAME transaction (zero gap!)
                 DeleteAllProviderFilters(engine);
 
                 var providerKeyPtr = AllocGuid(ProviderKey, allocs);
@@ -208,11 +232,12 @@ public static class WfpKillSwitch
                 }
                 inTxn = false;
 
-                int activeCount = CountActiveFilters(engine);
-                if (activeCount < 10)
+                // Verify the EXACT expected filter-key set (13/13 with UDP, 12/12 without UDP)
+                var expected = GetExpectedFilterKeys(allowUdpToServer);
+                var verify = QueryStatusLocked(engine);
+                if (verify.Status != WfpLockStatus.Active || !expected.SetEquals(verify.ActiveFilterKeys))
                 {
-                    log?.Invoke($"[WFP] Post-commit verification failed: expected >=10 filters, found {activeCount}. Rolling back!");
-                    // Clean up committed filters immediately so we never leave an orphaned lockout!
+                    log?.Invoke($"[WFP] Post-commit exact key verification failed (status={verify.Status}, found={verify.ActiveFilterKeys.Count}, expected={expected.Count}, err={verify.Error}). Rolling back!");
                     if (FwpmTransactionBegin0(engine, 0) == 0)
                     {
                         DeleteAllProviderFilters(engine);
@@ -221,7 +246,7 @@ public static class WfpKillSwitch
                     return false;
                 }
 
-                log?.Invoke($"[WFP] Armed atomic native WFP Kill Switch ({activeCount} kernel BFE filters: ONLY '{Path.GetFileName(xrayExePath)}' -> {serverIpv4}:{serverPort} + Wintun/LAN permitted; all other IPv4/IPv6 blocked).");
+                log?.Invoke($"[WFP] Armed & verified atomic native WFP Kill Switch ({verify.ActiveFilterKeys.Count}/{expected.Count} exact BFE filter keys: ONLY '{Path.GetFileName(xrayExePath)}' -> {serverIpv4}:{serverPort} + Wintun/LAN permitted; all other IPv4/IPv6 blocked).");
                 return true;
             }
             catch (Exception ex)
@@ -243,23 +268,122 @@ public static class WfpKillSwitch
         }
     }
 
-    public static bool HasActiveFilters() => GetActiveFilterCount() > 0;
-
-    public static int GetActiveFilterCount()
+    /// <summary>
+    /// Temporarily permits ONLY the XGate host executable to contact DoH resolvers (1.1.1.1:443 &amp; 8.8.8.8:443 TCP)
+    /// inside XGate's existing persistent WFP Kill Switch sublayer — enabling domain-based VPN reconnects
+    /// after a crash even when Windows uses an external DNS resolver, WITHOUT unlocking general traffic.
+    /// </summary>
+    public static bool EnableBootstrapDoH(string appExePath, Action<string>? log = null)
     {
-        if (!WindowsNetworkCleaner.IsAdministrator()) return 0;
+        if (!WindowsNetworkCleaner.IsAdministrator()) return false;
+        if (string.IsNullOrWhiteSpace(appExePath) || !File.Exists(appExePath)) return false;
+
+        lock (Sync)
+        {
+            IntPtr engine = IntPtr.Zero;
+            IntPtr appIdBlob = IntPtr.Zero;
+            var allocs = new List<IntPtr>();
+            bool inTxn = false;
+            try
+            {
+                if (FwpmGetAppIdFromFileName0(appExePath, out appIdBlob) != 0 || appIdBlob == IntPtr.Zero)
+                    return false;
+                if (FwpmEngineOpen0(null, RpcCAuthnWinnt, IntPtr.Zero, IntPtr.Zero, out engine) != 0 || engine == IntPtr.Zero)
+                    return false;
+                if (FwpmTransactionBegin0(engine, 0) != 0)
+                    return false;
+                inTxn = true;
+
+                EnsureProviderAndSubLayer(engine, allocs);
+                RemoveBootstrapDoHLocked(engine);
+
+                var providerKeyPtr = AllocGuid(ProviderKey, allocs);
+                AddFilter(engine, allocs, providerKeyPtr, BootstrapDoHCloudflareKey, LayerAleAuthConnectV4, "XGate Bootstrap DoH 1.1.1.1",
+                    FwpActionPermit, weight: 15,
+                    [
+                        CondAppId(appIdBlob),
+                        CondRemoteV4Mask(0x01010101u, 0xFFFFFFFFu, allocs),
+                        CondRemotePort(443),
+                        CondProtocol(IpProtoTcp)
+                    ]);
+                AddFilter(engine, allocs, providerKeyPtr, BootstrapDoHGoogleKey, LayerAleAuthConnectV4, "XGate Bootstrap DoH 8.8.8.8",
+                    FwpActionPermit, weight: 15,
+                    [
+                        CondAppId(appIdBlob),
+                        CondRemoteV4Mask(0x08080808u, 0xFFFFFFFFu, allocs),
+                        CondRemotePort(443),
+                        CondProtocol(IpProtoTcp)
+                    ]);
+
+                if (FwpmTransactionCommit0(engine) != 0) return false;
+                inTxn = false;
+                log?.Invoke("[WFP] Temporarily permitted XGate.exe-only DoH bootstrap (1.1.1.1:443 / 8.8.8.8:443) while keeping Kill Switch locked.");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                log?.Invoke($"[WFP] DoH bootstrap warning: {ex.Message}");
+                return false;
+            }
+            finally
+            {
+                if (inTxn && engine != IntPtr.Zero) _ = FwpmTransactionAbort0(engine);
+                if (engine != IntPtr.Zero) _ = FwpmEngineClose0(engine);
+                if (appIdBlob != IntPtr.Zero) FwpmFreeMemory0(ref appIdBlob);
+                foreach (var ptr in allocs) Marshal.FreeHGlobal(ptr);
+            }
+        }
+    }
+
+    public static void RemoveBootstrapDoH()
+    {
+        if (!WindowsNetworkCleaner.IsAdministrator()) return;
+        lock (Sync)
+        {
+            IntPtr engine = IntPtr.Zero;
+            bool inTxn = false;
+            try
+            {
+                if (FwpmEngineOpen0(null, RpcCAuthnWinnt, IntPtr.Zero, IntPtr.Zero, out engine) != 0 || engine == IntPtr.Zero)
+                    return;
+                if (FwpmTransactionBegin0(engine, 0) != 0) return;
+                inTxn = true;
+                RemoveBootstrapDoHLocked(engine);
+                if (FwpmTransactionCommit0(engine) == 0) inTxn = false;
+            }
+            catch { }
+            finally
+            {
+                if (inTxn && engine != IntPtr.Zero) _ = FwpmTransactionAbort0(engine);
+                if (engine != IntPtr.Zero) _ = FwpmEngineClose0(engine);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Three-state inspection of XGate's native WFP Kill Switch in BFE:
+    /// - Active: one or more XGate filters exist in BFE.
+    /// - Inactive: BFE enumeration succeeded cleanly and confirmed ZERO XGate filters exist.
+    /// - Unknown: BFE engine open or enumeration failed (NEVER treated as Inactive!).
+    /// </summary>
+    public static WfpQueryResult QueryStatus()
+    {
+        if (!WindowsNetworkCleaner.IsAdministrator())
+            return new WfpQueryResult(WfpLockStatus.Unknown, [], "Administrator privileges required to query BFE");
+
         lock (Sync)
         {
             IntPtr engine = IntPtr.Zero;
             try
             {
-                if (FwpmEngineOpen0(null, RpcCAuthnWinnt, IntPtr.Zero, IntPtr.Zero, out engine) != 0 || engine == IntPtr.Zero)
-                    return 0;
-                return CountActiveFilters(engine);
+                uint rc = FwpmEngineOpen0(null, RpcCAuthnWinnt, IntPtr.Zero, IntPtr.Zero, out engine);
+                if (rc != 0 || engine == IntPtr.Zero)
+                    return new WfpQueryResult(WfpLockStatus.Unknown, [], $"FwpmEngineOpen0 failed (0x{rc:X8})");
+                return QueryStatusLocked(engine);
             }
-            catch
+            catch (Exception ex)
             {
-                return 0;
+                return new WfpQueryResult(WfpLockStatus.Unknown, [], ex.Message);
             }
             finally
             {
@@ -269,9 +393,17 @@ public static class WfpKillSwitch
         }
     }
 
+    public static bool HasActiveFilters() => QueryStatus().Status == WfpLockStatus.Active;
+
+    public static int GetActiveFilterCount()
+    {
+        var q = QueryStatus();
+        return q.Status == WfpLockStatus.Unknown ? -1 : q.ActiveFilterKeys.Count;
+    }
+
     /// <summary>
     /// Atomically removes all XGate WFP filters, sublayer, and provider from the Base Filtering Engine.
-    /// Returns true if no XGate WFP filters remain.
+    /// Returns true ONLY if post-commit BFE verification positively confirms WfpLockStatus.Inactive.
     /// </summary>
     public static bool Remove(Action<string>? log = null)
     {
@@ -283,10 +415,18 @@ public static class WfpKillSwitch
             try
             {
                 uint rc = FwpmEngineOpen0(null, RpcCAuthnWinnt, IntPtr.Zero, IntPtr.Zero, out engine);
-                if (rc != 0 || engine == IntPtr.Zero) return false;
+                if (rc != 0 || engine == IntPtr.Zero)
+                {
+                    log?.Invoke($"[WFP] Remove failed: FwpmEngineOpen0 returned 0x{rc:X8}.");
+                    return false;
+                }
 
                 rc = FwpmTransactionBegin0(engine, 0);
-                if (rc != 0) return false;
+                if (rc != 0)
+                {
+                    log?.Invoke($"[WFP] Remove failed: FwpmTransactionBegin0 returned 0x{rc:X8}.");
+                    return false;
+                }
                 inTxn = true;
 
                 DeleteAllProviderFilters(engine);
@@ -302,14 +442,24 @@ public static class WfpKillSwitch
                     log?.Invoke($"[WFP] Provider delete warning (0x{rc:X8}).");
 
                 rc = FwpmTransactionCommit0(engine);
-                if (rc != 0) return false;
+                if (rc != 0)
+                {
+                    log?.Invoke($"[WFP] Remove failed: FwpmTransactionCommit0 returned 0x{rc:X8}.");
+                    return false;
+                }
                 inTxn = false;
 
-                return CountActiveFilters(engine) == 0;
+                var verify = QueryStatusLocked(engine);
+                if (verify.Status != WfpLockStatus.Inactive)
+                {
+                    log?.Invoke($"[WFP] Remove verification FAILED (status={verify.Status}, remaining={verify.ActiveFilterKeys.Count}, err={verify.Error}).");
+                    return false;
+                }
+                return true;
             }
             catch (Exception ex)
             {
-                log?.Invoke($"[WFP] Remove warning: {ex.Message}");
+                log?.Invoke($"[WFP] Remove exception: {ex.Message}");
                 return false;
             }
             finally
@@ -399,36 +549,63 @@ public static class WfpKillSwitch
             throw new InvalidOperationException($"FwpmFilterAdd0('{name}') failed (0x{rc:X8})");
     }
 
-    private static int CountActiveFilters(IntPtr engine) => EnumerateProviderFilterIds(engine).Count;
+    private static void RemoveBootstrapDoHLocked(IntPtr engine)
+    {
+        var k1 = BootstrapDoHCloudflareKey;
+        var k2 = BootstrapDoHGoogleKey;
+        _ = FwpmFilterDeleteByKey0(engine, ref k1);
+        _ = FwpmFilterDeleteByKey0(engine, ref k2);
+    }
 
     private static void DeleteAllProviderFilters(IntPtr engine)
     {
-        // 1. Delete by deterministic filter keys (guaranteed cleanup even if enumeration is unavailable)
+        // 1. Delete by deterministic filter keys (guaranteed cleanup even if enumeration fails)
         foreach (var fk in KnownFilterKeys)
         {
             var key = fk;
             _ = FwpmFilterDeleteByKey0(engine, ref key);
         }
+        RemoveBootstrapDoHLocked(engine);
+
         // 2. Also sweep any remaining filters inside our XGate sublayer by enumerated ID
-        foreach (var id in EnumerateProviderFilterIds(engine))
+        var (_, ids, _) = EnumerateSubLayerFilters(engine);
+        foreach (var id in ids)
             _ = FwpmFilterDeleteById0(engine, id);
     }
 
-    private static List<ulong> EnumerateProviderFilterIds(IntPtr engine)
+    private static WfpQueryResult QueryStatusLocked(IntPtr engine)
+    {
+        var (ok, _, keys, err) = EnumerateSubLayerFiltersFull(engine);
+        if (!ok)
+            return new WfpQueryResult(WfpLockStatus.Unknown, [], err);
+        return new WfpQueryResult(keys.Count > 0 ? WfpLockStatus.Active : WfpLockStatus.Inactive, keys);
+    }
+
+    private static (bool Ok, List<ulong> Ids, string? Error) EnumerateSubLayerFilters(IntPtr engine)
+    {
+        var (ok, ids, _, err) = EnumerateSubLayerFiltersFull(engine);
+        return (ok, ids, err);
+    }
+
+    private static (bool Ok, List<ulong> Ids, HashSet<Guid> Keys, string? Error) EnumerateSubLayerFiltersFull(IntPtr engine)
     {
         var ids = new List<ulong>();
+        var keys = new HashSet<Guid>();
         IntPtr enumHandle = IntPtr.Zero;
         try
         {
             // Pass NULL (IntPtr.Zero) enumTemplate so BFE returns filters across ALL layers cleanly
             // without requiring a single-layer template, then match strictly on XGate's SubLayerKey.
             uint rc = FwpmFilterCreateEnumHandle0(engine, IntPtr.Zero, out enumHandle);
-            if (rc != 0 || enumHandle == IntPtr.Zero) return ids;
+            if (rc != 0 || enumHandle == IntPtr.Zero)
+                return (false, ids, keys, $"FwpmFilterCreateEnumHandle0 failed (0x{rc:X8})");
 
             while (true)
             {
                 rc = FwpmFilterEnum0(engine, enumHandle, 256, out IntPtr entriesPtr, out uint numReturned);
-                if (rc != 0 || numReturned == 0 || entriesPtr == IntPtr.Zero)
+                if (rc != 0)
+                    return (false, ids, keys, $"FwpmFilterEnum0 failed (0x{rc:X8})");
+                if (numReturned == 0 || entriesPtr == IntPtr.Zero)
                     break;
                 try
                 {
@@ -438,7 +615,10 @@ public static class WfpKillSwitch
                         if (filterPtr == IntPtr.Zero) continue;
                         var f = Marshal.PtrToStructure<FwpmFilter0>(filterPtr);
                         if (f.subLayerKey == SubLayerKey)
+                        {
                             ids.Add(f.filterId);
+                            keys.Add(f.filterKey);
+                        }
                     }
                 }
                 finally
@@ -446,13 +626,17 @@ public static class WfpKillSwitch
                     FwpmFreeMemory0(ref entriesPtr);
                 }
             }
+            return (true, ids, keys, null);
+        }
+        catch (Exception ex)
+        {
+            return (false, ids, keys, ex.Message);
         }
         finally
         {
             if (enumHandle != IntPtr.Zero)
                 _ = FwpmFilterDestroyEnumHandle0(engine, enumHandle);
         }
-        return ids;
     }
 
     private static FwpmFilterCondition0 CondAppId(IntPtr appIdBlob) => new()

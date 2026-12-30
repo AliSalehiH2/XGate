@@ -273,6 +273,7 @@ public partial class MainWindow : Window
         });
         Loaded += (_, _) =>
         {
+            ApplyLayoutMode(_state.CompactMode, saveState: false);
             NavBtn_Click(NavHomeBtn, new RoutedEventArgs());
             RedrawSparkline();
             AppVersionText.Text = $"v{UpdateChecker.CurrentVersion}";
@@ -313,6 +314,123 @@ public partial class MainWindow : Window
             });
         }
         catch { }
+    }
+
+    private void ViewModeBtn_Click(object sender, RoutedEventArgs e)
+    {
+        ApplyLayoutMode(!_state.CompactMode, saveState: true);
+    }
+
+    private void ApplyLayoutMode(bool compact, bool saveState)
+    {
+        _state.CompactMode = compact;
+        if (saveState) StateStore.Save(_state);
+
+        if (compact)
+        {
+            if (WindowState == WindowState.Maximized) WindowState = WindowState.Normal;
+            MinWidth = 390;
+            MinHeight = 600;
+            Width = 420;
+            Height = 670;
+
+            SidebarCol.Width = new GridLength(0);
+            SidebarPanel.Visibility = Visibility.Collapsed;
+            HeaderSubtitleBadge.Visibility = Visibility.Collapsed;
+            HeaderStatusPill.MaxWidth = 148;
+            MaximizeBtn.Visibility = Visibility.Collapsed;
+            ViewModeBtn.Content = "Full";
+            ViewModeBtn.ToolTip = "Expand to Full Dashboard view";
+
+            ContentStageGrid.Margin = new Thickness(12, 10, 12, 10);
+            HomeTopGrid.Margin = new Thickness(0, 0, 0, 8);
+            HomeOrbCol.Width = new GridLength(1, GridUnitType.Star);
+            HomeServersCol.Width = new GridLength(0);
+            HomeOrbRow.Height = GridLength.Auto;
+            HomeServersRow.Height = new GridLength(1, GridUnitType.Star);
+
+            System.Windows.Controls.Grid.SetRow(HeroOrbCard, 0);
+            System.Windows.Controls.Grid.SetColumn(HeroOrbCard, 0);
+            System.Windows.Controls.Grid.SetColumnSpan(HeroOrbCard, 2);
+            HeroOrbCard.Margin = new Thickness(0, 0, 0, 8);
+            HeroOrbCard.Padding = new Thickness(12, 6, 12, 8);
+            OrbViewbox.Width = 178;
+            OrbViewbox.Height = 178;
+            HeroTitleText.FontSize = 18;
+            HeroTitleText.Margin = new Thickness(0, -10, 0, 2);
+            HeroSubtitleText.FontSize = 10.5;
+            HeroSubtitleText.MaxWidth = 340;
+
+            System.Windows.Controls.Grid.SetRow(ServersCard, 1);
+            System.Windows.Controls.Grid.SetColumn(ServersCard, 0);
+            System.Windows.Controls.Grid.SetColumnSpan(ServersCard, 2);
+            ServersCard.Padding = new Thickness(11, 9, 11, 9);
+
+            HomeBottomRow.Height = GridLength.Auto;
+            SparklineCol.Width = new GridLength(0);
+            SparklineCard.Visibility = Visibility.Collapsed;
+            System.Windows.Controls.Grid.SetColumn(RoutingCard, 0);
+            System.Windows.Controls.Grid.SetColumnSpan(RoutingCard, 2);
+            RoutingCard.Padding = new Thickness(11, 8, 11, 8);
+            RoutingHeaderLabel.Visibility = Visibility.Collapsed;
+            FullRouteDetailsPanel.Visibility = Visibility.Collapsed;
+            CompactFooterPanel.Visibility = Visibility.Visible;
+
+            // Ensure HomePage is shown in compact mode
+            HomePage.Visibility = Visibility.Visible;
+            ServersPage.Visibility = Visibility.Collapsed;
+            LogsPage.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            MinWidth = 980;
+            MinHeight = 650;
+            if (Width < 980) Width = 1120;
+            if (Height < 650) Height = 740;
+
+            SidebarCol.Width = new GridLength(206);
+            SidebarPanel.Visibility = Visibility.Visible;
+            HeaderSubtitleBadge.Visibility = Visibility.Visible;
+            HeaderStatusPill.MaxWidth = 460;
+            MaximizeBtn.Visibility = Visibility.Visible;
+            ViewModeBtn.Content = "Compact";
+            ViewModeBtn.ToolTip = "Switch to Windscribe-style Compact Mode";
+
+            ContentStageGrid.Margin = new Thickness(20, 18, 20, 18);
+            HomeTopGrid.Margin = new Thickness(0, 0, 0, 14);
+            HomeOrbCol.Width = new GridLength(1.1, GridUnitType.Star);
+            HomeServersCol.Width = new GridLength(1.15, GridUnitType.Star);
+            HomeOrbRow.Height = new GridLength(1, GridUnitType.Star);
+            HomeServersRow.Height = new GridLength(0);
+
+            System.Windows.Controls.Grid.SetRow(HeroOrbCard, 0);
+            System.Windows.Controls.Grid.SetColumn(HeroOrbCard, 0);
+            System.Windows.Controls.Grid.SetColumnSpan(HeroOrbCard, 1);
+            HeroOrbCard.Margin = new Thickness(0, 0, 14, 0);
+            HeroOrbCard.Padding = new Thickness(20, 10, 20, 10);
+            OrbViewbox.Width = 290;
+            OrbViewbox.Height = 290;
+            HeroTitleText.FontSize = 22;
+            HeroTitleText.Margin = new Thickness(0, -22, 0, 3);
+            HeroSubtitleText.FontSize = 11.5;
+            HeroSubtitleText.MaxWidth = 360;
+
+            System.Windows.Controls.Grid.SetRow(ServersCard, 0);
+            System.Windows.Controls.Grid.SetColumn(ServersCard, 1);
+            System.Windows.Controls.Grid.SetColumnSpan(ServersCard, 1);
+            ServersCard.Padding = new Thickness(16);
+
+            HomeBottomRow.Height = new GridLength(195);
+            SparklineCol.Width = new GridLength(1.55, GridUnitType.Star);
+            SparklineCard.Visibility = Visibility.Visible;
+            System.Windows.Controls.Grid.SetColumn(RoutingCard, 1);
+            System.Windows.Controls.Grid.SetColumnSpan(RoutingCard, 1);
+            RoutingCard.Padding = new Thickness(16, 14, 16, 14);
+            RoutingHeaderLabel.Visibility = Visibility.Visible;
+            FullRouteDetailsPanel.Visibility = Visibility.Visible;
+            CompactFooterPanel.Visibility = Visibility.Collapsed;
+            RedrawSparkline();
+        }
     }
 
     private void MinimizeBtn_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
@@ -384,7 +502,9 @@ public partial class MainWindow : Window
         _engine.KillSwitchEnabled = _state.KillSwitchEnabled;
         _engine.BlockQuic = _state.BlockQuic;
         KillSwitchToggle.IsChecked = _state.KillSwitchEnabled;
+        CompactKillSwitchToggle.IsChecked = _state.KillSwitchEnabled;
         BlockQuicToggle.IsChecked = _state.BlockQuic;
+        CompactBlockQuicToggle.IsChecked = _state.BlockQuic;
         SubUrlBox.Text = _state.SubscriptionUrl;
         RouteBypassIranRadio.IsChecked = _state.RouteMode == VpnRouteMode.BypassIran;
         RouteStrictRadio.IsChecked = _state.RouteMode == VpnRouteMode.StrictAntiLeak;
@@ -397,7 +517,19 @@ public partial class MainWindow : Window
     private async void KillSwitchToggle_Changed(object sender, RoutedEventArgs e)
     {
         if (!IsLoaded) return;
-        bool enabled = KillSwitchToggle.IsChecked == true;
+        await ApplyKillSwitchToggleAsync(KillSwitchToggle.IsChecked == true);
+    }
+
+    private async void CompactKillSwitchToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        await ApplyKillSwitchToggleAsync(CompactKillSwitchToggle.IsChecked == true);
+    }
+
+    private async Task ApplyKillSwitchToggleAsync(bool enabled)
+    {
+        if (KillSwitchToggle.IsChecked != enabled) KillSwitchToggle.IsChecked = enabled;
+        if (CompactKillSwitchToggle.IsChecked != enabled) CompactKillSwitchToggle.IsChecked = enabled;
         if (_state.KillSwitchEnabled == enabled) return;
         _state.KillSwitchEnabled = enabled;
         _engine.KillSwitchEnabled = enabled;
@@ -414,7 +546,19 @@ public partial class MainWindow : Window
     private async void BlockQuicToggle_Changed(object sender, RoutedEventArgs e)
     {
         if (!IsLoaded) return;
-        bool block = BlockQuicToggle.IsChecked == true;
+        await ApplyBlockQuicToggleAsync(BlockQuicToggle.IsChecked == true);
+    }
+
+    private async void CompactBlockQuicToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        await ApplyBlockQuicToggleAsync(CompactBlockQuicToggle.IsChecked == true);
+    }
+
+    private async Task ApplyBlockQuicToggleAsync(bool block)
+    {
+        if (BlockQuicToggle.IsChecked != block) BlockQuicToggle.IsChecked = block;
+        if (CompactBlockQuicToggle.IsChecked != block) CompactBlockQuicToggle.IsChecked = block;
         if (_state.BlockQuic == block) return;
         _state.BlockQuic = block;
         _engine.BlockQuic = block;
@@ -950,6 +1094,7 @@ public partial class MainWindow : Window
 
     private void OpenDoctorBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (_state.CompactMode) ApplyLayoutMode(compact: false, saveState: false);
         NavBtn_Click(NavLogsBtn, new RoutedEventArgs());
         _ = ExecuteDiagnosisAsync();
     }
@@ -960,24 +1105,45 @@ public partial class MainWindow : Window
         _isDisconnecting = true;
         SetOrbVisualState("disconnecting");
         HeroTitleText.Text = "Disconnecting...";
-        HeroSubtitleText.Text = "Closing tunnel & restoring OS routes…";
+        HeroSubtitleText.Text = "Closing tunnel & verifying OS restore…";
         HeaderStatusText.Text = "Disconnecting…";
         HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("StatusAmber");
+        bool cleanDisconnect = false;
         try
         {
-            // Keep UI completely fluid while tearing down tun2socks, xray & kernel bypass routes!
-            await Task.Run(() => _engine.DisconnectAsync());
+            // Keep UI completely fluid while tearing down tun2socks, xray, native WFP & kernel bypass routes!
+            cleanDisconnect = await Task.Run(() => _engine.DisconnectAsync());
         }
         finally
         {
             _isDisconnecting = false;
             SetOrbVisualState("idle");
-            HeroTitleText.Text = "Tap to Connect";
-            UpdateHeroIdleSubtitle();
-            HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("TextMuted");
-            HeaderStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextSecondary");
-            HeaderStatusText.Text = "Disconnected";
+            if (_engine.IsKillSwitchActive)
+            {
+                HeroTitleText.Text = "Kill Switch Active";
+                HeroSubtitleText.Text = "Removal failed · Click Release Kill Switch to retry";
+                HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("StatusRed");
+                HeaderStatusText.Foreground = (System.Windows.Media.Brush)FindResource("StatusRed");
+                HeaderStatusText.Text = "Kill Switch Removal Failed";
+            }
+            else
+            {
+                HeroTitleText.Text = "Tap to Connect";
+                UpdateHeroIdleSubtitle();
+                HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("TextMuted");
+                HeaderStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextSecondary");
+                HeaderStatusText.Text = "Disconnected";
+            }
             SyncKillSwitchBanner();
+
+            if (!cleanDisconnect && !string.IsNullOrWhiteSpace(_engine.LastDisconnectWarning))
+            {
+                System.Windows.MessageBox.Show(
+                    _engine.LastDisconnectWarning,
+                    _engine.IsKillSwitchActive ? "Kill Switch Removal Failed" : "Network Restore Warning",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            }
         }
     }
 
@@ -1075,19 +1241,21 @@ public partial class MainWindow : Window
             RedrawSparkline();
         }
 
-        HomeDownText.Text = $"↓ {FormatRate(_engine.RxRateBps)}";
-        HomeUpText.Text = $"↑ {FormatRate(_engine.TxRateBps)}";
+        var downStr = FormatRate(_engine.RxRateBps);
+        var upStr = FormatRate(_engine.TxRateBps);
+        HomeDownText.Text = $"↓ {downStr}";
+        HomeUpText.Text = $"↑ {upStr}";
         HomeTotalText.Text = $"{(_engine.RxBytes + _engine.TxBytes) / 1_048_576.0:F1} MB";
 
+        string uptimeStr = "00:00:00";
         if (_engine.IsConnected && _engine.ConnectedSinceUnix > 0)
         {
             var span = TimeSpan.FromSeconds(Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeSeconds() - _engine.ConnectedSinceUnix));
-            HomeUptimeText.Text = span.ToString(@"hh\:mm\:ss");
+            uptimeStr = span.ToString(@"hh\:mm\:ss");
         }
-        else
-        {
-            HomeUptimeText.Text = "00:00:00";
-        }
+        HomeUptimeText.Text = uptimeStr;
+        if (CompactStatsText != null)
+            CompactStatsText.Text = $"↓ {downStr} · ↑ {upStr} · {uptimeStr}";
 
         // Check Windows proxy pollution every 5 seconds OFF the UI thread to keep animations & scrolling silky smooth
         _tickCounter++;

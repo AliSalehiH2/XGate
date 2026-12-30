@@ -53,6 +53,8 @@ public sealed class TrueVpnEngine : IDisposable
     public bool KillSwitchEnabled { get; set; } = true;
     public bool BlockQuic { get; set; } = true;
     public bool IsKillSwitchActive => _killSwitchActive;
+    public WfpLockStatus LastWfpStatus { get; private set; } = WfpLockStatus.Inactive;
+    public string? LastDisconnectWarning { get; private set; }
     public int ReconnectCount { get; private set; }
     public ServerNode? ActiveNode { get; private set; }
     public VpnRouteMode ActiveRouteMode { get; private set; }
@@ -124,6 +126,28 @@ public sealed class TrueVpnEngine : IDisposable
     }
 
     /// <summary>
+    /// Pure deterministic evaluator for disconnect outcome:
+    /// Never reports clean Disconnected when Kill Switch removal failed; surfaces explicit warnings
+    /// if either WFP removal or Windows network backup restoration failed.
+    /// </summary>
+    public static (EngineState FinalState, bool KillSwitchStillActive, string? Warning) EvaluateDisconnectOutcome(
+        bool releaseKillSwitchRequested,
+        bool killSwitchRemovalSucceeded,
+        bool backupRestoreRequested,
+        bool backupRestoreSucceeded)
+    {
+        var warnings = new List<string>();
+        bool ksStillActive = releaseKillSwitchRequested && !killSwitchRemovalSucceeded;
+        if (ksStillActive)
+            warnings.Add("Native WFP Kill Switch could not be removed cleanly — traffic may still be locked. Click 'Release Kill Switch' to retry.");
+        if (backupRestoreRequested && !backupRestoreSucceeded)
+            warnings.Add("One or more Windows network settings failed read-back verification (network-backup.json was retained for retry).");
+
+        var state = ksStillActive ? EngineState.ConnectionLost : EngineState.Disconnected;
+        return (state, ksStillActive, warnings.Count > 0 ? string.Join(" ", warnings) : null);
+    }
+
+    /// <summary>
     /// Returns true if the node transmits traffic without transport encryption (security=none).
     /// </summary>
     public static bool IsUnencryptedNode(ServerNode node) => node.Protocol switch
@@ -155,12 +179,22 @@ public sealed class TrueVpnEngine : IDisposable
                 return (false, (string?)null);
 
             var locks = WindowsNetworkCleaner.InspectProtectionLocks();
+            LastWfpStatus = locks.WfpStatus;
             if (locks.KillSwitchActive && !IsConnected)
             {
                 _killSwitchActive = true;
-                Log("[KillSwitch] Detected active Kill Switch rule from a previous session — keeping traffic locked until you reconnect or click Release Kill Switch.");
+                Log("[KillSwitch] Detected active Kill Switch from a previous session — keeping traffic locked until you reconnect or click Release Kill Switch.");
                 SetEngineState(EngineState.ConnectionLost, "Kill Switch Active (Previous Session — Tap orb to reconnect or Release Kill Switch)");
                 return (true, (string?)null);
+            }
+
+            if (locks.IsWfpUnknown && !IsConnected)
+            {
+                // Fail-closed: NEVER treat Unknown BFE query as Inactive!
+                _killSwitchActive = true;
+                Log($"[KillSwitch] WARNING: Could not verify WFP lock state ({locks.WfpQueryError ?? "BFE query error"}). Treating as locked until verified or released.");
+                SetEngineState(EngineState.ConnectionLost, "Kill Switch Status Unknown — Click Release Kill Switch or open Diagnostics");
+                return (true, $"Could not verify WFP Kill Switch state ({locks.WfpQueryError ?? "BFE error"}).");
             }
 
             if (!IsConnected && (locks.Ipv6BlockActive || locks.StrictRulesActive || locks.HasPendingNetworkBackup))
@@ -178,8 +212,8 @@ public sealed class TrueVpnEngine : IDisposable
                 }
                 if (locks.HasPendingNetworkBackup)
                 {
-                    WindowsNetworkCleaner.RestoreNetworkBackup(Log);
-                    recovered.Add("Windows proxy/browser backup");
+                    bool restored = WindowsNetworkCleaner.RestoreNetworkBackup(Log);
+                    recovered.Add(restored ? "Windows proxy/browser backup" : "Windows backup (partial — retained for retry)");
                 }
                 var summary = $"Recovered crash leftovers: {string.Join(", ", recovered)}.";
                 Log("[Recovery] " + summary);
@@ -251,15 +285,16 @@ public sealed class TrueVpnEngine : IDisposable
     {
         try
         {
-            // Pre-resolve server IPs while existing tunnel/network is still alive (or parse numeric IP)
+            // Pre-resolve server IPs while existing tunnel/network is still alive (or via narrow XGate.exe-only DoH
+            // bootstrap if reconnecting to a domain server under an active persistent WFP Kill Switch!)
             List<IPAddress> preResolvedIps;
             try
             {
-                preResolvedIps = await ResolveAllIpv4Async(node.Host);
+                preResolvedIps = await ResolveAllIpv4Async(node.Host, allowWfpDoHBootstrap: _killSwitchActive, log: Log);
             }
             catch when (_activeAllowedServerIps.Count > 0 && keepWatchdogAlive)
             {
-                // During watchdog reconnect under an active Kill Switch, DNS may be blocked — reuse cached endpoint IPs
+                // During watchdog reconnect under an active Kill Switch, reuse cached endpoint IPs if DoH unreachable
                 preResolvedIps = [.. _activeAllowedServerIps];
             }
 
@@ -523,13 +558,20 @@ public sealed class TrueVpnEngine : IDisposable
         }
     }
 
-    public async Task DisconnectAsync()
+    public async Task<bool> DisconnectAsync()
     {
         await _opLock.WaitAsync();
         try
         {
-            DisconnectInternal(stopWatchdog: true, releaseKillSwitch: true, restoreBackup: true);
-            SetEngineState(EngineState.Disconnected, "Disconnected");
+            var (finalState, ksStillActive, warning) = DisconnectInternal(stopWatchdog: true, releaseKillSwitch: true, restoreBackup: true);
+            LastDisconnectWarning = warning;
+            if (ksStillActive)
+            {
+                SetEngineState(EngineState.ConnectionLost, "Kill Switch Removal Failed — Click Release Kill Switch to Retry");
+                return false;
+            }
+            SetEngineState(finalState, "Disconnected");
+            return string.IsNullOrWhiteSpace(warning);
         }
         finally
         {
@@ -687,7 +729,7 @@ public sealed class TrueVpnEngine : IDisposable
         }
     }
 
-    private void DisconnectInternal(
+    private (EngineState FinalState, bool KillSwitchStillActive, string? Warning) DisconnectInternal(
         bool stopWatchdog = true,
         bool releaseKillSwitch = true,
         bool restoreBackup = true,
@@ -700,6 +742,7 @@ public sealed class TrueVpnEngine : IDisposable
 
         // Only disable Strict privacy locks (which also restores network-backup.json) when explicitly
         // releasing Strict mode / disconnecting — NEVER during watchdog reconnect or Strict server switch!
+        bool strictRestoredBackup = false;
         if (releaseStrictLocks)
         {
             if (!string.IsNullOrWhiteSpace(_strictLockedAlias))
@@ -707,6 +750,7 @@ public sealed class TrueVpnEngine : IDisposable
                 if (restoreBackup)
                 {
                     WindowsNetworkCleaner.DisableStrictPrivacyLocks(_strictLockedAlias, restoreBrowserPolicies: true, log: Log);
+                    strictRestoredBackup = !File.Exists(WindowsNetworkCleaner.BackupFilePath);
                 }
                 else
                 {
@@ -720,11 +764,15 @@ public sealed class TrueVpnEngine : IDisposable
             }
         }
 
+        bool ksRemovalOk = true;
         if (releaseKillSwitch)
         {
-            WindowsNetworkCleaner.RemoveKillSwitch(Log);
+            ksRemovalOk = !WindowsNetworkCleaner.IsAdministrator() || WindowsNetworkCleaner.RemoveKillSwitch(Log);
             WindowsNetworkCleaner.RemoveIpv6LeakBlock();
-            _killSwitchActive = false;
+            _killSwitchActive = !ksRemovalOk;
+            LastWfpStatus = ksRemovalOk ? WfpLockStatus.Inactive : WfpKillSwitch.QueryStatus().Status;
+            if (!ksRemovalOk)
+                Log("[KillSwitch] ERROR: Native WFP Kill Switch removal was NOT verified clean! Keeping locked state.");
         }
 
         if (!string.IsNullOrWhiteSpace(_bypassServerIp))
@@ -737,15 +785,18 @@ public sealed class TrueVpnEngine : IDisposable
         KillProcess(ref _xrayProc);
         ShredActiveConfigFile();
 
-        if (restoreBackup)
+        bool backupRestoreOk = true;
+        if (restoreBackup && !strictRestoredBackup)
         {
-            WindowsNetworkCleaner.RestoreNetworkBackup(Log);
+            backupRestoreOk = WindowsNetworkCleaner.RestoreNetworkBackup(Log);
         }
 
         if (IsConnected)
         {
             RunCmdSync("ipconfig.exe", "/flushdns");
-            Log("[VPN] Disconnected and OS routes restored.");
+            Log(ksRemovalOk && backupRestoreOk
+                ? "[VPN] Disconnected and OS routes/settings verified restored."
+                : "[VPN] Tunnel closed, but cleanup reported warnings — check Logs.");
         }
 
         IsConnected = false;
@@ -757,6 +808,8 @@ public sealed class TrueVpnEngine : IDisposable
         ConnectedSinceUnix = 0;
         RxRateBps = 0;
         TxRateBps = 0;
+
+        return EvaluateDisconnectOutcome(releaseKillSwitch, ksRemovalOk, restoreBackup, backupRestoreOk);
     }
 
     public void SampleStats()
@@ -887,15 +940,86 @@ public sealed class TrueVpnEngine : IDisposable
         catch { }
     }
 
-    private static async Task<List<IPAddress>> ResolveAllIpv4Async(string host)
+    private static async Task<List<IPAddress>> ResolveAllIpv4Async(
+        string host,
+        bool allowWfpDoHBootstrap = false,
+        Action<string>? log = null)
     {
         if (IPAddress.TryParse(host, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork)
             return [ip];
-        var addrs = await Dns.GetHostAddressesAsync(host);
-        var v4s = addrs.Where(a => a.AddressFamily == AddressFamily.InterNetwork).Distinct().ToList();
-        if (v4s.Count == 0)
-            throw new InvalidOperationException($"Could not resolve IPv4 for '{host}'.");
-        return v4s;
+
+        try
+        {
+            var addrs = await Dns.GetHostAddressesAsync(host);
+            var v4s = addrs.Where(a => a.AddressFamily == AddressFamily.InterNetwork).Distinct().ToList();
+            if (v4s.Count > 0) return v4s;
+        }
+        catch when (allowWfpDoHBootstrap && WindowsNetworkCleaner.IsAdministrator())
+        {
+            // Persistent WFP Kill Switch may block external DNS resolvers (e.g., 1.1.1.1:53).
+            // Fall through to narrow XGate.exe-only encrypted DoH bootstrap without unlocking traffic!
+        }
+
+        if (allowWfpDoHBootstrap && WindowsNetworkCleaner.IsAdministrator())
+        {
+            var selfExe = Environment.ProcessPath;
+            if (!string.IsNullOrWhiteSpace(selfExe) && WfpKillSwitch.EnableBootstrapDoH(selfExe, log))
+            {
+                try
+                {
+                    var dohIps = await ResolveIpv4ViaBootstrapDoHAsync(host);
+                    if (dohIps.Count > 0)
+                    {
+                        log?.Invoke($"[DNS] Resolved '{host}' via XGate-only DoH bootstrap under active Kill Switch -> {dohIps[0]}");
+                        return dohIps;
+                    }
+                }
+                finally
+                {
+                    WfpKillSwitch.RemoveBootstrapDoH();
+                }
+            }
+        }
+
+        throw new InvalidOperationException($"Could not resolve IPv4 for '{host}'.");
+    }
+
+    private static async Task<List<IPAddress>> ResolveIpv4ViaBootstrapDoHAsync(string host)
+    {
+        using var http = CoreHttp.CreateDirectClient(TimeSpan.FromSeconds(6), allowAutoRedirect: false, connectTimeout: TimeSpan.FromSeconds(4));
+        var encoded = Uri.EscapeDataString(host.Trim());
+        foreach (var endpoint in new[]
+        {
+            $"https://1.1.1.1/dns-query?name={encoded}&type=A",
+            $"https://8.8.8.8/dns-query?name={encoded}&type=A"
+        })
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, endpoint);
+                req.Headers.TryAddWithoutValidation("Accept", "application/dns-json");
+                using var resp = await http.SendAsync(req);
+                if (!resp.IsSuccessStatusCode) continue;
+                var json = await resp.Content.ReadAsStringAsync();
+                using var doc = System.Text.Json.JsonDocument.Parse(json);
+                if (!doc.RootElement.TryGetProperty("Answer", out var answers) || answers.ValueKind != System.Text.Json.JsonValueKind.Array)
+                    continue;
+                var list = new List<IPAddress>();
+                foreach (var ans in answers.EnumerateArray())
+                {
+                    if (ans.TryGetProperty("type", out var t) && t.GetInt32() == 1 &&
+                        ans.TryGetProperty("data", out var d) &&
+                        IPAddress.TryParse(d.GetString(), out var ip) &&
+                        ip.AddressFamily == AddressFamily.InterNetwork)
+                    {
+                        list.Add(ip);
+                    }
+                }
+                if (list.Count > 0) return list.Distinct().ToList();
+            }
+            catch { }
+        }
+        return [];
     }
 
     private static async Task<bool> WaitForLocalTcpAsync(int port, Process proc, TimeSpan timeout)

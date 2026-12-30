@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         Title="XGate"
-        Width="1120" Height="740" MinWidth="980" MinHeight="650"
+        Width="420" Height="670" MinWidth="390" MinHeight="600"
         WindowStartupLocation="CenterScreen"
         WindowStyle="None"
         ResizeMode="CanResizeWithGrip"
@@ -126,34 +126,36 @@
         <Border Grid.Row="0" Background="{StaticResource BgSidebar}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,0,0,1" Padding="14,0">
             <Grid>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left">
-                    <Image Source="pack://application:,,,/Assets/xgate-logo.png" Width="24" Height="24" RenderOptions.BitmapScalingMode="HighQuality" Margin="0,0,10,0"/>
-                    <TextBlock Text="XGATE" FontFamily="{StaticResource FontDisplay}" FontSize="14.5" FontWeight="Bold" VerticalAlignment="Center"/>
-                    <Border Background="{StaticResource BgElevated}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="4" Padding="6,2" Margin="9,0,0,0" VerticalAlignment="Center">
+                    <Image Source="pack://application:,,,/Assets/xgate-logo.png" Width="22" Height="22" RenderOptions.BitmapScalingMode="HighQuality" Margin="0,0,8,0"/>
+                    <TextBlock Text="XGATE" FontFamily="{StaticResource FontDisplay}" FontSize="14" FontWeight="Bold" VerticalAlignment="Center"/>
+                    <Border x:Name="HeaderSubtitleBadge" Background="{StaticResource BgElevated}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="4" Padding="6,2" Margin="9,0,0,0" VerticalAlignment="Center">
                         <TextBlock Text="XRAY TRUE VPN" FontFamily="{StaticResource FontMono}" FontSize="9.5" Foreground="{StaticResource TextMuted}"/>
                     </Border>
                     <!-- Crisp horizontal Iran flag WITH the Lion & Sun emblem -->
                     <Image Source="pack://application:,,,/Assets/iran-flag-lion.png"
-                           Width="28" Height="16.5"
-                           Margin="9,0,0,0"
+                           Width="26" Height="15.5"
+                           Margin="8,0,0,0"
                            VerticalAlignment="Center"
                            RenderOptions.BitmapScalingMode="HighQuality"
                            ToolTip="Iran · Lion &amp; Sun"/>
                 </StackPanel>
 
-                <Border HorizontalAlignment="Center" VerticalAlignment="Center"
+                <Border x:Name="HeaderStatusPill" HorizontalAlignment="Center" VerticalAlignment="Center"
                         Background="{StaticResource BgCard}" BorderBrush="#3E10A86E" BorderThickness="1"
-                        CornerRadius="13" Padding="12,4.5">
+                        CornerRadius="13" Padding="10,4" MaxWidth="165">
                     <StackPanel Orientation="Horizontal">
-                        <Ellipse x:Name="HeaderStatusDot" Width="7" Height="7" Fill="{StaticResource TextMuted}" VerticalAlignment="Center" Margin="0,0,7,0"/>
-                        <TextBlock x:Name="HeaderStatusText" Text="Disconnected" FontSize="11.5" FontWeight="Medium" Foreground="{StaticResource TextSecondary}"/>
+                        <Ellipse x:Name="HeaderStatusDot" Width="7" Height="7" Fill="{StaticResource TextMuted}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <TextBlock x:Name="HeaderStatusText" Text="Disconnected" FontSize="11" FontWeight="Medium" Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis"/>
                     </StackPanel>
                 </Border>
 
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Button x:Name="ViewModeBtn" Style="{StaticResource GhostBtn}" Padding="7,3" FontSize="10" Margin="0,0,5,0"
+                            Content="Full" ToolTip="Switch between Compact and Full Dashboard view" Click="ViewModeBtn_Click"/>
                     <Button Style="{StaticResource CaptionBtn}" Click="MinimizeBtn_Click" ToolTip="Minimize">
                         <Path Data="M 0 0 H 10" Stroke="{StaticResource TextSecondary}" StrokeThickness="1.3" Width="10" Height="1"/>
                     </Button>
-                    <Button Style="{StaticResource CaptionBtn}" Click="MaximizeBtn_Click" ToolTip="Maximize / Restore" Margin="2,0">
+                    <Button x:Name="MaximizeBtn" Style="{StaticResource CaptionBtn}" Click="MaximizeBtn_Click" ToolTip="Maximize / Restore" Margin="2,0">
                         <Path Data="M 0 0 H 9 V 9 H 0 Z" Stroke="{StaticResource TextSecondary}" StrokeThickness="1.2" Width="9" Height="9"/>
                     </Button>
                     <Button Style="{StaticResource CaptionCloseBtn}" Click="CloseBtn_Click" ToolTip="Minimize to Tray">
@@ -166,12 +168,12 @@
         <!-- ==================== MAIN WORKSPACE ==================== -->
         <Grid Grid.Row="1">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="206"/>
+                <ColumnDefinition x:Name="SidebarCol" Width="206"/>
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
 
             <!-- LEFT SIDEBAR -->
-            <Border Grid.Column="0" Background="{StaticResource BgSidebar}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,0,1,0" Padding="12,16">
+            <Border x:Name="SidebarPanel" Grid.Column="0" Background="{StaticResource BgSidebar}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,0,1,0" Padding="12,16">
                 <DockPanel>
                     <StackPanel DockPanel.Dock="Top">
                         <TextBlock Text="VPN CLIENT" Style="{StaticResource SectionLabel}" Margin="10,0,0,7"/>
@@ -263,23 +265,28 @@
 
             <!-- CONTENT STAGE -->
             <Grid Grid.Column="1" ClipToBounds="True">
-                <Grid Margin="20,18,20,18">
+                <Grid x:Name="ContentStageGrid" Margin="20,18,20,18">
                 <!-- ==================== PAGE 0: 1-TAP HOME ==================== -->
                 <Grid x:Name="HomePage" Visibility="Visible">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="*"/>
-                        <RowDefinition Height="195"/>
+                        <RowDefinition x:Name="HomeBottomRow" Height="195"/>
                     </Grid.RowDefinitions>
 
-                    <Grid Grid.Row="0" Margin="0,0,0,14">
+                    <Grid x:Name="HomeTopGrid" Grid.Row="0" Margin="0,0,0,14">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="1.1*"/>
-                            <ColumnDefinition Width="1.15*"/>
+                            <ColumnDefinition x:Name="HomeOrbCol" Width="1.1*"/>
+                            <ColumnDefinition x:Name="HomeServersCol" Width="1.15*"/>
                         </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition x:Name="HomeOrbRow" Height="*"/>
+                            <RowDefinition x:Name="HomeServersRow" Height="0"/>
+                        </Grid.RowDefinitions>
 
-                        <!-- LEFT: 1-TAP POWER ORB -->
-                        <Border Grid.Column="0" Margin="0,0,14,0" Style="{StaticResource CardBorder}" CornerRadius="14" Padding="20,10" ClipToBounds="False">
+                        <!-- LEFT/TOP: 1-TAP POWER ORB -->
+                        <Border x:Name="HeroOrbCard" Grid.Row="0" Grid.Column="0" Margin="0,0,14,0" Style="{StaticResource CardBorder}" CornerRadius="14" Padding="20,10" ClipToBounds="False">
                             <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" ClipToBounds="False">
+                                <Viewbox x:Name="OrbViewbox" Width="290" Height="290" Stretch="Uniform" HorizontalAlignment="Center">
                                 <Grid Width="290" Height="290" HorizontalAlignment="Center" ClipToBounds="False" Cursor="Hand" MouseLeftButtonUp="HeroOrb_Click" ToolTip="Click to Connect or Disconnect True VPN">
                                     <!-- Pre-baked wide uncropped emerald/gold/crimson ambient bloom (zero runtime BlurEffect, alpha=0 at border!) -->
                                     <Image x:Name="OrbBloom"
@@ -408,6 +415,7 @@
                                           StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                 </Grid>
+                                </Viewbox>
 
                                 <TextBlock x:Name="HeroTitleText" Text="Tap to Connect" FontFamily="{StaticResource FontDisplay}" FontSize="22" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,-22,0,3"/>
                                 <TextBlock x:Name="HeroSubtitleText" Text="Paste your subscription link on the right to begin" FontFamily="{StaticResource FontMono}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="360"/>
@@ -427,8 +435,8 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- RIGHT: SUBSCRIPTION BAR + SERVER CARDS -->
-                        <Border Grid.Column="1" Style="{StaticResource CardBorder}" Padding="16">
+                        <!-- RIGHT/MIDDLE: SUBSCRIPTION BAR + SERVER CARDS -->
+                        <Border x:Name="ServersCard" Grid.Row="0" Grid.Column="1" Style="{StaticResource CardBorder}" Padding="16">
                             <Grid>
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto"/>
@@ -497,13 +505,13 @@
                     </Grid>
 
                     <!-- BOTTOM ROW: LIVE WINTUN SPARKLINE + ROUTING MODE -->
-                    <Grid Grid.Row="1">
+                    <Grid x:Name="HomeBottomGrid" Grid.Row="1">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="1.55*"/>
-                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition x:Name="SparklineCol" Width="1.55*"/>
+                            <ColumnDefinition x:Name="RoutingCol" Width="*"/>
                         </Grid.ColumnDefinitions>
 
-                        <Border Grid.Column="0" Style="{StaticResource CardBorder}" Margin="0,0,14,0" Padding="16,14">
+                        <Border x:Name="SparklineCard" Grid.Column="0" Style="{StaticResource CardBorder}" Margin="0,0,14,0" Padding="16,14">
                             <Grid>
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto"/>
@@ -528,20 +536,48 @@
                             </Grid>
                         </Border>
 
-                        <Border Grid.Column="1" Style="{StaticResource CardBorder}" Padding="16,14">
+                        <Border x:Name="RoutingCard" Grid.Column="1" Style="{StaticResource CardBorder}" Padding="16,14">
                             <DockPanel>
-                                <TextBlock DockPanel.Dock="Top" Text="TRUE VPN ROUTING" Style="{StaticResource SectionLabel}" Margin="0,0,0,8"/>
-                                <Border DockPanel.Dock="Top" Background="{StaticResource BgCanvas}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="7" Padding="3" Margin="0,0,0,10">
+                                <TextBlock x:Name="RoutingHeaderLabel" DockPanel.Dock="Top" Text="TRUE VPN ROUTING" Style="{StaticResource SectionLabel}" Margin="0,0,0,8"/>
+                                <Border DockPanel.Dock="Top" Background="{StaticResource BgCanvas}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="7" Padding="3" Margin="0,0,0,8">
                                     <UniformGrid Columns="3">
                                         <RadioButton x:Name="RouteGlobalRadio" Content="Global" Style="{StaticResource SegmentedRadio}" GroupName="VpnRoute" IsChecked="True" Checked="RouteMode_Changed"/>
                                         <RadioButton x:Name="RouteBypassIranRadio" Content="Bypass IR" Style="{StaticResource SegmentedRadio}" GroupName="VpnRoute" Checked="RouteMode_Changed"/>
                                         <RadioButton x:Name="RouteStrictRadio" Content="Strict" Style="{StaticResource SegmentedRadio}" GroupName="VpnRoute" Checked="RouteMode_Changed" ToolTip="Anti-Leak Mode: blocks WebRTC STUN, DoT, LLMNR/SMHNR, IPv6, browser DoH &amp; QUIC, zero Iran bypass"/>
                                     </UniformGrid>
                                 </Border>
-                                <StackPanel DockPanel.Dock="Top">
-                                    <TextBlock x:Name="RouteModeDetailLine1" Text="TUN: XGate-VPN · MTU 1280" FontFamily="{StaticResource FontMono}" FontSize="10.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                <StackPanel x:Name="FullRouteDetailsPanel" DockPanel.Dock="Top">
+                                    <TextBlock x:Name="RouteModeDetailLine1" Text="TUN: XGate-VPN · MTU 1360" FontFamily="{StaticResource FontMono}" FontSize="10.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
                                     <TextBlock x:Name="RouteModeDetailLine2" Text="DNS: DoH 1.1.1.1 / 8.8.8.8 · QUIC off" FontFamily="{StaticResource FontMono}" FontSize="10.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
                                     <TextBlock Text="Clean Mode: Auto-clears WinINet / PAC" FontFamily="{StaticResource FontMono}" FontSize="10.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                </StackPanel>
+
+                                <!-- Compact-Mode Windscribe-style protection & live-stats footer -->
+                                <StackPanel x:Name="CompactFooterPanel" DockPanel.Dock="Top" Visibility="Collapsed">
+                                    <Grid Margin="0,2,0,7">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <CheckBox x:Name="CompactKillSwitchToggle" Style="{StaticResource PillToggleStyle}" IsChecked="True" VerticalAlignment="Center" Margin="0,0,7,0"
+                                                      Checked="CompactKillSwitchToggle_Changed" Unchecked="CompactKillSwitchToggle_Changed"/>
+                                            <TextBlock Text="Kill Switch" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                            <CheckBox x:Name="CompactBlockQuicToggle" Style="{StaticResource PillToggleStyle}" IsChecked="True" VerticalAlignment="Center" Margin="0,0,7,0"
+                                                      Checked="CompactBlockQuicToggle_Changed" Unchecked="CompactBlockQuicToggle_Changed"/>
+                                            <TextBlock Text="Block QUIC" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <Border Height="1" Background="{StaticResource BorderSubtle}" Margin="0,0,0,6"/>
+                                    <Grid>
+                                        <TextBlock x:Name="CompactStatsText" Text="↓ 0 B/s · ↑ 0 B/s · 00:00:00" FontFamily="{StaticResource FontMono}" FontSize="10" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                            <Button Content="Update" Style="{StaticResource GhostBtn}" Padding="6,2.5" FontSize="9.5" Margin="0,0,4,0" Click="CheckUpdatesBtn_Click"/>
+                                            <Button Content="Doctor" Style="{StaticResource GhostBtn}" Padding="6,2.5" FontSize="9.5" Click="OpenDoctorBtn_Click"/>
+                                        </StackPanel>
+                                    </Grid>
                                 </StackPanel>
                             </DockPanel>
                         </Border>

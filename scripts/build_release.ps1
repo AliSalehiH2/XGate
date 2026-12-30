@@ -11,11 +11,28 @@ $pub = Join-Path $root "publish\app_v$($Version.Replace('.',''))"
 $dist = Join-Path $root "dist"
 New-Item -ItemType Directory -Path $dist -Force | Out-Null
 
-# Fail closed if offline ECDSA signing key is missing (never silently emit unsigned releases!)
+# Fail closed if offline ECDSA signing key is missing OR does NOT match UpdateChecker.PinnedReleasePublicKeyPem!
+$openssl = "C:\Program Files\Git\usr\bin\openssl.exe"
+if (-not (Test-Path $openssl)) { $openssl = "openssl" }
+
 if (-not $AllowUnsignedDevBuild) {
     if ([string]::IsNullOrWhiteSpace($SigningKeyPath) -or -not (Test-Path $SigningKeyPath)) {
         throw "FAIL-CLOSED: Offline ECDSA P-256 signing key not found at '$SigningKeyPath'. Refusing to build an unsigned release (pass -AllowUnsignedDevBuild only for local dev testing)."
     }
+    $updSrc = [System.IO.File]::ReadAllText((Join-Path $root "src\XGate.Core\UpdateChecker.cs"))
+    if ($updSrc -notmatch '(?s)-----BEGIN PUBLIC KEY-----(.*?)-----END PUBLIC KEY-----') {
+        throw "FAIL-CLOSED: Could not extract PinnedReleasePublicKeyPem from UpdateChecker.cs."
+    }
+    $pinnedB64 = ($Matches[1] -replace '\s+', '')
+    $derivedPem = (& $openssl pkey -in $SigningKeyPath -pubout) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or $derivedPem -notmatch '(?s)-----BEGIN PUBLIC KEY-----(.*?)-----END PUBLIC KEY-----') {
+        throw "FAIL-CLOSED: Failed to derive public key from '$SigningKeyPath'."
+    }
+    $derivedB64 = ($Matches[1] -replace '\s+', '')
+    if ($pinnedB64 -ne $derivedB64) {
+        throw "FAIL-CLOSED: Signing key '$SigningKeyPath' does NOT match PinnedReleasePublicKeyPem in UpdateChecker.cs! Refusing to publish an update that clients will reject."
+    }
+    Write-Host "KEY CHECK: Offline signing key matches UpdateChecker.PinnedReleasePublicKeyPem."
 }
 
 function Sign-AndVerifyCanonicalPayload([string]$Payload, [string]$KeyPath) {
@@ -23,8 +40,6 @@ function Sign-AndVerifyCanonicalPayload([string]$Payload, [string]$KeyPath) {
         Write-Warning "Unsigned local dev build requested - skipping ECDSA signature."
         return ""
     }
-    $openssl = "C:\Program Files\Git\usr\bin\openssl.exe"
-    if (-not (Test-Path $openssl)) { $openssl = "openssl" }
     $tmpIn = [System.IO.Path]::GetTempFileName()
     $tmpSig = [System.IO.Path]::GetTempFileName()
     $tmpPub = [System.IO.Path]::GetTempFileName()
