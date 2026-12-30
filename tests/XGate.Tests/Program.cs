@@ -736,7 +736,7 @@ if (WindowsNetworkCleaner.IsAdministrator())
             if (string.IsNullOrWhiteSpace(xml)) return (false, "empty");
             try
             {
-                var doc = System.Xml.Linq.XDocument.Parse(xml);
+                var doc = System.Xml.Linq.XDocument.Parse(xml.Trim());
                 var dropEl = doc.Descendants().FirstOrDefault(e =>
                     e.Name.LocalName.Equals("classifyDrop", StringComparison.OrdinalIgnoreCase));
                 var typeEl = doc.Descendants().FirstOrDefault(e =>
