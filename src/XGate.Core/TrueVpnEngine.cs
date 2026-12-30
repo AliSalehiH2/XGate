@@ -47,6 +47,7 @@ public sealed class TrueVpnEngine : IDisposable
     public ServerNode? ActiveNode { get; private set; }
     public VpnRouteMode ActiveRouteMode { get; private set; }
     public string? VerifiedExitIp { get; private set; }
+    public bool IsExitVerified { get; private set; }
     public string? ActivePhysicalAlias { get; private set; }
     public long ConnectedSinceUnix { get; private set; }
     public long RxBytes { get; private set; }
@@ -69,13 +70,27 @@ public sealed class TrueVpnEngine : IDisposable
 
         CleanupOrphanXGateProcesses();
         CleanupStaleRoutes();
-        if (WindowsNetworkCleaner.IsAdministrator())
-        {
-            WindowsNetworkCleaner.RemoveStrictFirewallRules();
-            WindowsNetworkCleaner.RemoveKillSwitch();
-            WindowsNetworkCleaner.RemoveIpv6LeakBlock();
-        }
+        // Do NOT synchronously run PowerShell or silently unlock a leftover Kill Switch on startup!
+        // Prior Kill Switch state is inspected asynchronously after the window opens.
         Log("[Engine] XGate True-VPN initialized (Admin Wintun, strict TLS, zero startup proxy clobbering).");
+    }
+
+    /// <summary>
+    /// Asynchronously checks if a Kill Switch firewall rule remained locked from a previous session/crash.
+    /// Keeps it locked so traffic cannot leak until the user explicitly connects or releases it.
+    /// </summary>
+    public async Task<bool> CheckAndAdoptPriorKillSwitchAsync()
+    {
+        if (!WindowsNetworkCleaner.IsAdministrator()) return false;
+        bool active = await Task.Run(WindowsNetworkCleaner.HasActiveKillSwitchRule);
+        if (active && !IsConnected)
+        {
+            _killSwitchActive = true;
+            Log("[KillSwitch] Detected active Kill Switch rule from a previous session — keeping traffic locked until you connect or release it.");
+            SetEngineState(EngineState.ConnectionLost, "Kill Switch Active (Previous Session — Click orb to release)");
+            return true;
+        }
+        return false;
     }
 
     private void SetEngineState(EngineState newState, string statusNote)
@@ -107,7 +122,18 @@ public sealed class TrueVpnEngine : IDisposable
         await _opLock.WaitAsync();
         try
         {
-            await ConnectCoreAsync(node, routeMode, enforceCleanNetwork, keepWatchdogAlive: false, keepKillSwitchOnFailure: false, extraAllowedHosts: extraAllowedHosts);
+            // Seamless server/mode switch: keep Kill Switch, IPv6 block, and Strict backup intact during switch!
+            bool switchingProtected = (IsConnected || _killSwitchActive) && routeMode != VpnRouteMode.BypassIran;
+            bool preserveStrictAcrossSwitch = switchingProtected && routeMode == VpnRouteMode.StrictAntiLeak;
+            await ConnectCoreAsync(
+                node,
+                routeMode,
+                enforceCleanNetwork,
+                keepWatchdogAlive: false,
+                keepKillSwitchOnFailure: switchingProtected,
+                preserveBackupOnTearDown: switchingProtected,
+                preserveStrictLocksOnTearDown: preserveStrictAcrossSwitch,
+                extraAllowedHosts: extraAllowedHosts);
             StartWatchdog(node, routeMode, extraAllowedHosts?.ToList());
         }
         finally
@@ -122,11 +148,33 @@ public sealed class TrueVpnEngine : IDisposable
         bool enforceCleanNetwork,
         bool keepWatchdogAlive,
         bool keepKillSwitchOnFailure,
+        bool preserveBackupOnTearDown = false,
+        bool preserveStrictLocksOnTearDown = false,
         IEnumerable<string>? extraAllowedHosts = null)
     {
         try
         {
-            DisconnectInternal(stopWatchdog: !keepWatchdogAlive, releaseKillSwitch: !keepKillSwitchOnFailure, restoreBackup: !keepWatchdogAlive);
+            // Pre-resolve server IPs while existing tunnel/network is still alive (or parse numeric IP)
+            List<IPAddress> preResolvedIps;
+            try
+            {
+                preResolvedIps = await ResolveAllIpv4Async(node.Host);
+            }
+            catch when (_activeAllowedServerIps.Count > 0 && keepWatchdogAlive)
+            {
+                // During watchdog reconnect under an active Kill Switch, DNS may be blocked — reuse cached endpoint IPs
+                preResolvedIps = [.. _activeAllowedServerIps];
+            }
+
+            bool keepProtectionNow = keepKillSwitchOnFailure && routeMode != VpnRouteMode.BypassIran;
+            bool keepBackupNow = keepWatchdogAlive || preserveBackupOnTearDown;
+            bool keepStrictNow = keepWatchdogAlive || preserveStrictLocksOnTearDown;
+
+            DisconnectInternal(
+                stopWatchdog: !keepWatchdogAlive,
+                releaseKillSwitch: !keepProtectionNow,
+                restoreBackup: !keepBackupNow,
+                releaseStrictLocks: !keepStrictNow);
 
             Log($"[VPN] Connecting {node.Name} ({node.ProtocolBadge}) [{routeMode}]...");
             SetEngineState(keepWatchdogAlive ? EngineState.Reconnecting : EngineState.Connecting, $"Preparing {node.Name}…");
@@ -142,7 +190,7 @@ public sealed class TrueVpnEngine : IDisposable
             var uplink = WindowsNetworkCleaner.GetBestPhysicalUplink(TunInterfaceName);
             ActivePhysicalAlias = uplink.Alias;
 
-            var resolvedIps = await ResolveAllIpv4Async(node.Host);
+            var resolvedIps = preResolvedIps;
             var serverIp = resolvedIps[0].ToString();
             if (NetworkDoctor.IsIranSinkholeIp(resolvedIps[0]))
                 throw new InvalidOperationException($"ISP DNS poisoned '{node.Host}' -> {serverIp}. Open Diagnostics or switch to a numeric IP node.");
@@ -324,6 +372,7 @@ public sealed class TrueVpnEngine : IDisposable
             StatusChanged?.Invoke("Verifying tunnel exit IP…");
             var (ok, exitIp, geminiStatus) = await ProbeLiveCleanTunnelAsync();
             VerifiedExitIp = exitIp;
+            IsExitVerified = ok;
 
             IsConnected = true;
             IsReconnecting = false;
@@ -334,18 +383,27 @@ public sealed class TrueVpnEngine : IDisposable
             RxBytes = 0; TxBytes = 0; RxRateBps = 0; TxRateBps = 0;
             _prevRx = 0; _prevTx = 0; _prevSampleUtc = DateTime.UtcNow;
 
-            var exitSuffix = !string.IsNullOrWhiteSpace(exitIp) ? $"Exit {exitIp}" : "True TUN Active";
-            SetEngineState(EngineState.Connected, $"Connected · {node.Name} · {exitSuffix}");
-
             if (ok)
+            {
+                var exitSuffix = !string.IsNullOrWhiteSpace(exitIp) ? $"Exit {exitIp}" : "Verified 204";
+                SetEngineState(EngineState.Connected, $"Connected · {node.Name} · {exitSuffix}");
                 Log($"[VPN] Connected & Verified! True TUN '{TunInterfaceName}' (if={tunIfIdx}, MTU 1280, IPv6-Block ON, KillSwitch={(_killSwitchActive ? "ON" : "OFF")}, Geo={(routeMode == VpnRouteMode.BypassIran ? GeoDataManager.GetActiveGeoSummary(_assetDir) : "Global")}) -> Exit IP: {exitIp ?? "Verified 204"} | Gemini: {geminiStatus}");
+            }
             else
-                Log($"[Warning] Wintun routes are active (if={tunIfIdx}), but node '{node.Name}' did not reply to connectivity probe within 5s. Open Diagnostics → Run Full Diagnosis.");
+            {
+                SetEngineState(EngineState.ConnectedUnverified, $"Tunnel Unverified · {node.Name} (probe failed)");
+                Log($"[Warning] Wintun routes are active (if={tunIfIdx}), but node '{node.Name}' did NOT pass live connectivity verification within 5s. Showing Tunnel Unverified — open Diagnostics.");
+            }
         }
         catch (Exception ex)
         {
             Log($"[Error] Connect failed: {ex.Message}");
-            DisconnectInternal(stopWatchdog: !keepWatchdogAlive, releaseKillSwitch: !keepKillSwitchOnFailure, restoreBackup: !keepWatchdogAlive);
+            bool keepLockedOnErr = keepKillSwitchOnFailure && _killSwitchActive;
+            DisconnectInternal(
+                stopWatchdog: !keepWatchdogAlive,
+                releaseKillSwitch: !keepLockedOnErr,
+                restoreBackup: !keepWatchdogAlive && !keepLockedOnErr,
+                releaseStrictLocks: !keepWatchdogAlive && !keepLockedOnErr);
             throw;
         }
     }
@@ -472,11 +530,15 @@ public sealed class TrueVpnEngine : IDisposable
 
                     if (ct.IsCancellationRequested) break;
 
-                    // All 5 attempts failed: tear down dead tunnel, KEEP Kill Switch armed if active so nothing leaks!
+                    // All 5 attempts failed: tear down dead tunnel, KEEP Kill Switch & Strict locks armed if active so nothing leaks!
                     await _opLock.WaitAsync();
                     try
                     {
-                        DisconnectInternal(stopWatchdog: false, releaseKillSwitch: false, restoreBackup: !_killSwitchActive);
+                        DisconnectInternal(
+                            stopWatchdog: false,
+                            releaseKillSwitch: false,
+                            restoreBackup: !_killSwitchActive,
+                            releaseStrictLocks: !_killSwitchActive);
                     }
                     finally
                     {
@@ -510,21 +572,37 @@ public sealed class TrueVpnEngine : IDisposable
         }
     }
 
-    private void DisconnectInternal(bool stopWatchdog = true, bool releaseKillSwitch = true, bool restoreBackup = true)
+    private void DisconnectInternal(
+        bool stopWatchdog = true,
+        bool releaseKillSwitch = true,
+        bool restoreBackup = true,
+        bool releaseStrictLocks = true)
     {
         if (stopWatchdog)
             StopWatchdog();
 
         CleanupStaleRoutes();
 
-        if (!string.IsNullOrWhiteSpace(_strictLockedAlias))
+        // Only disable Strict privacy locks (which also restores network-backup.json) when explicitly
+        // releasing Strict mode / disconnecting — NEVER during watchdog reconnect or Strict server switch!
+        if (releaseStrictLocks)
         {
-            WindowsNetworkCleaner.DisableStrictPrivacyLocks(_strictLockedAlias, restoreBrowserPolicies: true, log: Log);
-            _strictLockedAlias = null;
-        }
-        else if (WindowsNetworkCleaner.IsAdministrator())
-        {
-            WindowsNetworkCleaner.RemoveStrictFirewallRules();
+            if (!string.IsNullOrWhiteSpace(_strictLockedAlias))
+            {
+                if (restoreBackup)
+                {
+                    WindowsNetworkCleaner.DisableStrictPrivacyLocks(_strictLockedAlias, restoreBrowserPolicies: true, log: Log);
+                }
+                else
+                {
+                    WindowsNetworkCleaner.RemoveStrictFirewallRules();
+                }
+                _strictLockedAlias = null;
+            }
+            else if (WindowsNetworkCleaner.IsAdministrator())
+            {
+                WindowsNetworkCleaner.RemoveStrictFirewallRules();
+            }
         }
 
         if (releaseKillSwitch)
@@ -557,6 +635,7 @@ public sealed class TrueVpnEngine : IDisposable
 
         IsConnected = false;
         IsReconnecting = false;
+        IsExitVerified = false;
         ActiveNode = null;
         VerifiedExitIp = null;
         _activeUplinkGateway = null;

@@ -20,6 +20,7 @@ public enum EngineState
     Disconnected,
     Connecting,
     Connected,
+    ConnectedUnverified,
     Reconnecting,
     ConnectionLost
 }

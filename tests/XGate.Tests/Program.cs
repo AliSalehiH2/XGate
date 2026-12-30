@@ -373,4 +373,124 @@ Console.WriteLine("\n=== 7. DPAPI Encrypted StateStore & Network Backup Round-Tr
     }
 }
 
+Console.WriteLine("\n=== 8. Round-3 Hardening (GeoIP Bounds, All-Adapter Kill Switch, No-%TEMP% Pings, Corrupt State Backup) ===");
+{
+    Assert(GeoDataManager.LocalGeoDir.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), StringComparison.OrdinalIgnoreCase),
+        $"GeoDataManager.LocalGeoDir resides under ProgramData: {GeoDataManager.LocalGeoDir}");
+
+    if (Directory.Exists(srcDir))
+    {
+        var geoSrc = File.ReadAllText(Path.Combine(srcDir, "XGate.Core", "GeoDataManager.cs"));
+        Assert(!geoSrc.Contains("SpecialFolder.LocalApplicationData", StringComparison.Ordinal),
+            "GeoDataManager never uses user-writable %LOCALAPPDATA%");
+
+        var latencySrc = File.ReadAllText(Path.Combine(srcDir, "XGate.Core", "LatencyTester.cs"));
+        Assert(!latencySrc.Contains("Path.GetTempPath", StringComparison.Ordinal),
+            "LatencyTester never writes server credentials into shared %TEMP%");
+
+        var cleanerSrc = File.ReadAllText(Path.Combine(srcDir, "XGate.Core", "WindowsNetworkCleaner.cs"));
+        Assert(cleanerSrc.Contains("-LocalAddress {nonTunLocalExpr} -RemoteAddress", StringComparison.Ordinal),
+            "Kill Switch scopes across ALL physical adapters via -LocalAddress (excluding Wintun 198.18.0.1)");
+
+        var mainWinSrc = File.ReadAllText(Path.Combine(srcDir, "XGate.App", "MainWindow.xaml.cs"));
+        Assert(mainWinSrc.Contains("EngineState.ConnectedUnverified", StringComparison.Ordinal) &&
+               mainWinSrc.Contains("Tunnel Unverified", StringComparison.Ordinal),
+            "UI surfaces explicit Tunnel Unverified state when exit probe fails");
+    }
+
+    // Build minimal protobuf geoip.dat payloads to test IranRouteManager CIDR hijack defense
+    static byte[] EncodeVarint(ulong v)
+    {
+        var list = new List<byte>();
+        do
+        {
+            byte b = (byte)(v & 0x7F);
+            v >>= 7;
+            if (v != 0) b |= 0x80;
+            list.Add(b);
+        } while (v != 0);
+        return [.. list];
+    }
+
+    static byte[] EncodeLengthDelim(int fieldNum, byte[] payload)
+    {
+        var tag = EncodeVarint((ulong)((fieldNum << 3) | 2));
+        var len = EncodeVarint((ulong)payload.Length);
+        return [.. tag, .. len, .. payload];
+    }
+
+    static byte[] BuildFakeGeoIp(string countryCode, (byte[] Ip, uint Prefix)[] cidrs)
+    {
+        var entry = new List<byte>();
+        entry.AddRange(EncodeLengthDelim(1, Encoding.UTF8.GetBytes(countryCode)));
+        foreach (var (ip, pfx) in cidrs)
+        {
+            var cidrBytes = new List<byte>();
+            cidrBytes.AddRange(EncodeLengthDelim(1, ip));
+            cidrBytes.AddRange(EncodeVarint((2 << 3) | 0));
+            cidrBytes.AddRange(EncodeVarint(pfx));
+            entry.AddRange(EncodeLengthDelim(2, [.. cidrBytes]));
+        }
+        return EncodeLengthDelim(1, [.. entry]);
+    }
+
+    var tmpGeo = Path.Combine(Path.GetTempPath(), $"xg_geo_test_{Guid.NewGuid():N}.dat");
+    try
+    {
+        // Forged 0.0.0.0/1 + 128.0.0.0/1 hijack (full IPv4 bypass attempt) MUST throw InvalidDataException
+        File.WriteAllBytes(tmpGeo, BuildFakeGeoIp("ir", [([0, 0, 0, 0], 1), ([128, 0, 0, 0], 1)]));
+        AssertThrows<InvalidDataException>(
+            () => IranRouteManager.LoadIranIpv4Cidrs(tmpGeo),
+            "IranRouteManager rejects forged 0.0.0.0/1 mega-route hijack in geoip.dat");
+
+        // Forged /8 prefix (below MinAllowedIpv4Prefix=10) MUST throw InvalidDataException
+        File.WriteAllBytes(tmpGeo, BuildFakeGeoIp("ir", [([1, 0, 0, 0], 8)]));
+        AssertThrows<InvalidDataException>(
+            () => IranRouteManager.LoadIranIpv4Cidrs(tmpGeo),
+            "IranRouteManager rejects disallowed /8 IPv4 prefix in geoip.dat");
+
+        // Forged ten /10 blocks = 41.9M IPs (> 35M cap) MUST throw InvalidDataException
+        var tenSlash10 = Enumerable.Range(10, 10).Select(o => (new byte[] { (byte)o, 0, 0, 0 }, 10u)).ToArray();
+        File.WriteAllBytes(tmpGeo, BuildFakeGeoIp("ir", tenSlash10));
+        AssertThrows<InvalidDataException>(
+            () => IranRouteManager.LoadIranIpv4Cidrs(tmpGeo),
+            "IranRouteManager rejects forged geoip.dat exceeding 35M total IPv4 address cap");
+
+        // Legitimate small IR allocation passes cleanly
+        File.WriteAllBytes(tmpGeo, BuildFakeGeoIp("ir", [([5, 200, 0, 0], 16), ([2, 176, 0, 0], 14)]));
+        var okCidrs = IranRouteManager.LoadIranIpv4Cidrs(tmpGeo);
+        Assert(okCidrs.Count == 2, "IranRouteManager accepts legitimate IR CIDRs");
+
+        // If bundled assets/geoip.dat exists locally, verify it passes all bounds cleanly!
+        var realGeo = Path.Combine(assetDir, "geoip.dat");
+        if (File.Exists(realGeo))
+        {
+            var realCidrs = IranRouteManager.LoadIranIpv4Cidrs(realGeo);
+            Assert(realCidrs.Count is > 100 and <= IranRouteManager.MaxAllowedCollapsedCidrs,
+                $"Bundled real geoip.dat passed CIDR bounds cleanly ({realCidrs.Count} collapsed IR routes)");
+        }
+    }
+    finally
+    {
+        try { File.Delete(tmpGeo); } catch { }
+    }
+
+    // Corrupt state.json backup preservation test
+    var tmpCorruptDir = Path.Combine(Path.GetTempPath(), $"xg_corrupt_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmpCorruptDir);
+    try
+    {
+        var corruptState = Path.Combine(tmpCorruptDir, "state.json");
+        File.WriteAllText(corruptState, "DPAPI_V1:NOT_VALID_BASE64_OR_CIPHERTEXT!!!");
+        var recovered = StateStore.Load(corruptState);
+        var backups = Directory.GetFiles(tmpCorruptDir, "state.json.corrupt.*.bak");
+        Assert(recovered != null && backups.Length == 1 && !string.IsNullOrWhiteSpace(StateStore.LastLoadWarning),
+            "Corrupted state.json is backed up as .corrupt.*.bak with warning instead of silently wiped");
+    }
+    finally
+    {
+        try { Directory.Delete(tmpCorruptDir, recursive: true); } catch { }
+    }
+}
+
 Console.WriteLine($"\nALL {passed} OFFLINE SECURITY & COMPATIBILITY TESTS PASSED!");

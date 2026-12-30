@@ -184,7 +184,7 @@ public static class CoreUpdater
         }
     }
 
-    private static bool IsFileTrustedAdminOwned(string path)
+    public static bool IsFileTrustedAdminOwned(string path)
     {
         try
         {
@@ -200,7 +200,7 @@ public static class CoreUpdater
         }
     }
 
-    private static bool VerifyFileSha256(string path, string expectedSha256)
+    public static bool VerifyFileSha256(string path, string expectedSha256)
     {
         if (string.IsNullOrWhiteSpace(expectedSha256) || expectedSha256.Length != 64) return false;
         try

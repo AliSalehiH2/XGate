@@ -38,7 +38,8 @@ public static class LatencyTester
         if (!File.Exists(xrayExe))
             return await MeasureTcpAsync(node.Host, node.Port, timeoutMs);
 
-        var tmpCfg = Path.Combine(Path.GetTempPath(), $"xg_ping_{node.Id}_{localPort}.json");
+        var runtimeDir = ResolveSecureRuntimeDir();
+        var tmpCfg = Path.Combine(runtimeDir, $"xg_ping_{node.Id}_{localPort}_{Guid.NewGuid():N}.json");
         Process? proc = null;
         try
         {
@@ -109,8 +110,40 @@ public static class LatencyTester
                 }
             }
             catch { }
-            try { if (File.Exists(tmpCfg)) File.Delete(tmpCfg); } catch { }
+            ShredTempConfig(tmpCfg);
         }
+    }
+
+    /// <summary>
+    /// Stores ephemeral latency-probe Xray configs inside the Admin-only no-user-read runtime folder
+    /// (%ProgramData%\XGate\runtime\) when elevated (or user-private %LOCALAPPDATA%\XGate\runtime\
+    /// when non-admin) — NEVER in shared %TEMP% where other processes could read server credentials.
+    /// </summary>
+    public static string ResolveSecureRuntimeDir()
+    {
+        if (WindowsNetworkCleaner.IsAdministrator())
+        {
+            return CoreUpdater.EnsureAdminOnlyDirectory(
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "XGate", "runtime"));
+        }
+
+        var userRuntime = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XGate", "runtime");
+        Directory.CreateDirectory(userRuntime);
+        return userRuntime;
+    }
+
+    private static void ShredTempConfig(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return;
+            var len = new FileInfo(path).Length;
+            if (len > 0 && len < 1_048_576)
+                File.WriteAllBytes(path, new byte[len]);
+            File.Delete(path);
+        }
+        catch { }
     }
 
     public static async Task BenchmarkAllAsync(IEnumerable<ServerNode> nodes, string? assetDir = null, string? physicalInterfaceAlias = null)

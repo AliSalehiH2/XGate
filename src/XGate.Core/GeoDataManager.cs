@@ -26,31 +26,42 @@ public static class GeoDataManager
 
     private static readonly SemaphoreSlim RefreshLock = new(1, 1);
 
-    public static string LocalGeoDir
-    {
-        get
-        {
-            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XGate", "geo");
-            Directory.CreateDirectory(dir);
-            return dir;
-        }
-    }
+    /// <summary>
+    /// Admin-only ACL+Owner-locked directory (%ProgramData%\XGate\geo\) so non-elevated processes
+    /// can NEVER tamper with geoip.dat / geosite.dat used by Bypass IR kernel routing.
+    /// </summary>
+    public static string LocalGeoDir =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "XGate", "geo");
 
     private static string MetaPath => Path.Combine(LocalGeoDir, "meta.json");
 
     /// <summary>
-    /// Returns the directory containing the newest valid geoip.dat + geosite.dat pair
-    /// (prefers %LOCALAPPDATA%\XGate\geo when downloaded and at least as fresh as bundled assets).
+    /// Returns the directory containing the newest trusted geoip.dat + geosite.dat pair.
+    /// Only trusts %ProgramData%\XGate\geo when the folder is Admin-locked, both files are
+    /// Admin/SYSTEM-owned (non-reparse), and both match their pinned SHA-256 hashes in meta.json.
+    /// Otherwise falls back safely to the bundled Program Files assets directory.
     /// </summary>
     public static string ResolveActiveGeoDir(string bundledAssetDir)
     {
         try
         {
             var localDir = LocalGeoDir;
+            if (!CoreUpdater.IsDirectoryAdminLocked(localDir))
+                return bundledAssetDir;
+
             var localIp = Path.Combine(localDir, "geoip.dat");
             var localSite = Path.Combine(localDir, "geosite.dat");
-            if (IsValidPair(localIp, localSite))
+            if (IsValidPair(localIp, localSite) &&
+                CoreUpdater.IsFileTrustedAdminOwned(localIp) &&
+                CoreUpdater.IsFileTrustedAdminOwned(localSite))
             {
+                var meta = LoadMeta();
+                if (!CoreUpdater.VerifyFileSha256(localIp, meta.GeoIpSha256) ||
+                    !CoreUpdater.VerifyFileSha256(localSite, meta.GeoSiteSha256))
+                {
+                    return bundledAssetDir;
+                }
+
                 var bundledIp = Path.Combine(bundledAssetDir, "geoip.dat");
                 if (!File.Exists(bundledIp) ||
                     File.GetLastWriteTimeUtc(localIp) >= File.GetLastWriteTimeUtc(bundledIp))
@@ -102,19 +113,22 @@ public static class GeoDataManager
     }
 
     /// <summary>
-    /// Downloads latest Chocolate4U Iran geoip-lite.dat &amp; geosite-lite.dat, verifies SHA-256 checksums,
-    /// and atomically updates %LOCALAPPDATA%\XGate\geo so Xray always has fresh Iran IP/CDN/domain coverage.
+    /// Downloads latest Chocolate4U Iran geoip-lite.dat &amp; geosite-lite.dat, verifies SHA-256 checksums
+    /// AND CIDR sanity bounds, and atomically updates Admin-locked %ProgramData%\XGate\geo.
     /// </summary>
     public static async Task<(bool Updated, string Message)> RefreshAsync(CancellationToken ct = default)
     {
+        if (!WindowsNetworkCleaner.IsAdministrator())
+            return (false, "Administrator privileges are required to update protected Iran geo rules.");
+
         if (!await RefreshLock.WaitAsync(0, ct))
             return (false, "Iran geo update already in progress.");
 
+        var dir = CoreUpdater.EnsureAdminOnlyDirectory(LocalGeoDir);
         var meta = LoadMeta();
         meta.LastAttemptUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         SaveMeta(meta);
 
-        var dir = LocalGeoDir;
         var tmpIp = Path.Combine(dir, "geoip.dat.tmp");
         var tmpSite = Path.Combine(dir, "geosite.dat.tmp");
         string? lastErr = null;
@@ -128,6 +142,11 @@ public static class GeoDataManager
                 {
                     var ipSha = await DownloadAndVerifyAsync(http, $"{baseUrl}/geoip-lite.dat", $"{baseUrl}/geoip-lite.dat.sha256sum", tmpIp, MinGeoIpBytes, ct);
                     var siteSha = await DownloadAndVerifyAsync(http, $"{baseUrl}/geosite-lite.dat", $"{baseUrl}/geosite-lite.dat.sha256sum", tmpSite, MinGeoSiteBytes, ct);
+
+                    // Sanity-check IR CIDRs before promoting so an upstream poisoned geoip.dat is rejected!
+                    var validatedCidrs = IranRouteManager.LoadIranIpv4Cidrs(tmpIp);
+                    if (validatedCidrs.Count == 0)
+                        throw new InvalidDataException("Downloaded geoip-lite.dat contained no valid IR IPv4 CIDRs.");
 
                     // Skip write if exact same hashes are already active in LocalGeoDir
                     var dstIp = Path.Combine(dir, "geoip.dat");

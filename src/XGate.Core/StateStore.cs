@@ -7,8 +7,16 @@ public static class StateStore
     public static string StatePath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XGate", "state.json");
 
+    /// <summary>
+    /// Populated if the last <see cref="Load"/> encountered a corrupted or unreadable state file.
+    /// The damaged file is preserved alongside as <c>state.json.corrupt.&lt;unix&gt;.bak</c> so a subsequent
+    /// Save never silently destroys the user's subscriptions.
+    /// </summary>
+    public static string? LastLoadWarning { get; private set; }
+
     public static AppState Load(string? path = null)
     {
+        LastLoadWarning = null;
         var target = path ?? StatePath;
         try
         {
@@ -18,7 +26,8 @@ public static class StateStore
 
             bool wasPlaintext = !DpapiProtector.IsProtectedPayload(raw);
             var json = wasPlaintext ? raw : DpapiProtector.UnprotectString(raw);
-            var state = JsonSerializer.Deserialize<AppState>(json) ?? new AppState();
+            var state = JsonSerializer.Deserialize<AppState>(json)
+                ?? throw new InvalidDataException("Deserialized settings payload was null.");
 
             // Transparently migrate legacy plaintext state.json to DPAPI-encrypted at rest
             if (wasPlaintext && path == null)
@@ -27,8 +36,22 @@ public static class StateStore
             }
             return state;
         }
-        catch
+        catch (Exception ex)
         {
+            string? backupPath = null;
+            try
+            {
+                if (File.Exists(target) && new FileInfo(target).Length > 0)
+                {
+                    backupPath = $"{target}.corrupt.{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}.bak";
+                    File.Copy(target, backupPath, overwrite: true);
+                }
+            }
+            catch { }
+
+            LastLoadWarning = backupPath != null
+                ? $"Your saved settings file could not be read ({ex.Message}). A backup of the original file was preserved at:\n{backupPath}"
+                : $"Your saved settings file could not be read ({ex.Message}). Starting with a fresh configuration.";
             return new AppState();
         }
     }

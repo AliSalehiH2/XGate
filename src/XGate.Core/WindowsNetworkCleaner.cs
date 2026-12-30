@@ -525,13 +525,15 @@ public static class WindowsNetworkCleaner
     }
 
     /// <summary>
-    /// Engages a verified physical-uplink Windows Firewall Kill Switch that excludes the allowed VPN
-    /// server IPv4 address(es) (all resolved A records + configured nodes so CDNs &amp; latency pings keep working)
-    /// and private LAN/loopback ranges. Returns true ONLY if the firewall rule is confirmed active.
+    /// Engages a verified ALL-adapter Windows Firewall Kill Switch scoped by LocalAddress
+    /// (excluding Wintun's 198.18.0.1) rather than a single InterfaceAlias, so switching networks
+    /// (Wi-Fi -> Ethernet -> USB tether) NEVER bypasses the kill switch!
+    /// Excludes allowed VPN server IPv4 address(es) and private LAN/loopback ranges.
+    /// Returns true ONLY if the firewall rule is confirmed active.
     /// </summary>
-    public static bool EnableKillSwitchForServers(string physicalAlias, IEnumerable<IPAddress> allowedServerIps, Action<string>? log = null)
+    public static bool EnableKillSwitchForServers(string? physicalAlias, IEnumerable<IPAddress> allowedServerIps, Action<string>? log = null)
     {
-        if (!IsAdministrator() || string.IsNullOrWhiteSpace(physicalAlias)) return false;
+        if (!IsAdministrator()) return false;
         RemoveKillSwitch();
 
         var v4List = allowedServerIps
@@ -542,20 +544,30 @@ public static class WindowsNetworkCleaner
 
         var ranges = BuildPublicRangesExcluding(v4List);
         var remoteExpr = string.Join(",", ranges.Select(r => $"'{r}'"));
-        var escAlias = physicalAlias.Replace("'", "''");
+        const string nonTunLocalExpr = "'0.0.0.0-198.18.0.0','198.18.0.2-255.255.255.255'";
         string ps =
             $"$ErrorActionPreference='Stop'; " +
-            $"New-NetFirewallRule -Name '{KillSwitchFwPrefix}Block-Out' -DisplayName 'XGate Kill Switch Outbound Block' -Direction Outbound -Action Block -InterfaceAlias '{escAlias}' -RemoteAddress {remoteExpr} -Profile Any | Out-Null; " +
+            $"New-NetFirewallRule -Name '{KillSwitchFwPrefix}Block-Out' -DisplayName 'XGate Kill Switch Outbound Block' -Direction Outbound -Action Block -LocalAddress {nonTunLocalExpr} -RemoteAddress {remoteExpr} -Profile Any | Out-Null; " +
             $"$r = Get-NetFirewallRule -Name '{KillSwitchFwPrefix}Block-Out'; if (-not $r) {{ exit 1 }}";
         var (rc, output) = RunHiddenSyncWithResult("powershell.exe", $"-NoProfile -NonInteractive -Command \"{ps}\"", timeoutMs: 10000);
         if (rc == 0)
         {
-            log?.Invoke($"[KillSwitch] Verified physical-uplink firewall kill switch armed on '{physicalAlias}' ({v4List.Count} VPN endpoint IP(s) + LAN/Wintun allowed).");
+            var aliasNote = string.IsNullOrWhiteSpace(physicalAlias) ? "all physical adapters" : $"all physical adapters (active: '{physicalAlias}')";
+            log?.Invoke($"[KillSwitch] Verified all-adapter firewall kill switch armed across {aliasNote} ({v4List.Count} VPN endpoint IP(s) + LAN/Wintun 198.18.0.1 allowed).");
             return true;
         }
 
-        log?.Invoke($"[KillSwitch] WARNING: failed to arm firewall kill switch on '{physicalAlias}' (rc={rc}): {output}");
+        log?.Invoke($"[KillSwitch] WARNING: failed to arm firewall kill switch (rc={rc}): {output}");
         return false;
+    }
+
+    public static bool HasActiveKillSwitchRule()
+    {
+        if (!IsAdministrator()) return false;
+        var (rc, output) = RunHiddenSyncWithResult("powershell.exe",
+            $"-NoProfile -NonInteractive -Command \"(Get-NetFirewallRule -Name '{KillSwitchFwPrefix}Block-Out' -ErrorAction SilentlyContinue | Select-Object -First 1).Name\"",
+            timeoutMs: 6000);
+        return rc == 0 && output.Contains($"{KillSwitchFwPrefix}Block-Out", StringComparison.OrdinalIgnoreCase);
     }
 
     public static void RemoveKillSwitch()
@@ -659,17 +671,14 @@ public static class WindowsNetworkCleaner
         // 3. Browser anti-leak policies (backed up above — exact restore on disconnect/uninstall)
         ApplyBrowserAntiLeakPolicies(enable: true, snapshotBackup: false);
 
-        // 4. Physical-NIC Firewall Leak-Lock
+        // 4. All-Physical-Adapter Firewall Leak-Lock (excludes Wintun 198.18.0.1 so network switches never leak)
         RemoveStrictFirewallRules();
-        if (!string.IsNullOrWhiteSpace(physicalAlias))
-        {
-            var esc = physicalAlias.Replace("'", "''");
-            string ps =
-                $"New-NetFirewallRule -Name '{StrictFwPrefix}DNS-UDP' -DisplayName 'XGate Strict DNS UDP Block' -Direction Outbound -Action Block -Protocol UDP -RemotePort 53,5353,5355 -InterfaceAlias '{esc}' -Profile Any -ErrorAction SilentlyContinue | Out-Null; " +
-                $"New-NetFirewallRule -Name '{StrictFwPrefix}DNS-TCP' -DisplayName 'XGate Strict DNS/DoT TCP Block' -Direction Outbound -Action Block -Protocol TCP -RemotePort 53,853 -InterfaceAlias '{esc}' -Profile Any -ErrorAction SilentlyContinue | Out-Null; " +
-                $"New-NetFirewallRule -Name '{StrictFwPrefix}STUN-UDP' -DisplayName 'XGate Strict WebRTC STUN Block' -Direction Outbound -Action Block -Protocol UDP -RemotePort 3478,3479,5349,19302-19309 -InterfaceAlias '{esc}' -Profile Any -ErrorAction SilentlyContinue | Out-Null;";
-            RunHiddenSync("powershell.exe", $"-NoProfile -NonInteractive -Command \"{ps}\"", timeoutMs: 8000);
-        }
+        const string nonTunLocalExpr = "'0.0.0.0-198.18.0.0','198.18.0.2-255.255.255.255'";
+        string ps =
+            $"New-NetFirewallRule -Name '{StrictFwPrefix}DNS-UDP' -DisplayName 'XGate Strict DNS UDP Block' -Direction Outbound -Action Block -Protocol UDP -RemotePort 53,5353,5355 -LocalAddress {nonTunLocalExpr} -Profile Any -ErrorAction SilentlyContinue | Out-Null; " +
+            $"New-NetFirewallRule -Name '{StrictFwPrefix}DNS-TCP' -DisplayName 'XGate Strict DNS/DoT TCP Block' -Direction Outbound -Action Block -Protocol TCP -RemotePort 53,853 -LocalAddress {nonTunLocalExpr} -Profile Any -ErrorAction SilentlyContinue | Out-Null; " +
+            $"New-NetFirewallRule -Name '{StrictFwPrefix}STUN-UDP' -DisplayName 'XGate Strict WebRTC STUN Block' -Direction Outbound -Action Block -Protocol UDP -RemotePort 3478,3479,5349,19302-19309 -LocalAddress {nonTunLocalExpr} -Profile Any -ErrorAction SilentlyContinue | Out-Null;";
+        RunHiddenSync("powershell.exe", $"-NoProfile -NonInteractive -Command \"{ps}\"", timeoutMs: 8000);
 
         RunHiddenSync("ipconfig.exe", "/flushdns");
         log?.Invoke($"[Strict] Anti-Leak Lock enabled on '{physicalAlias}' (original settings backed up for exact restore).");

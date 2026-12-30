@@ -223,12 +223,22 @@ public partial class MainWindow : Window
                     HeroTitleText.Text = "VPN Connected";
                     var exitSuffix = !string.IsNullOrWhiteSpace(_engine.VerifiedExitIp)
                         ? $"Exit {_engine.VerifiedExitIp}"
-                        : "True TUN Active";
+                        : "Verified 204";
                     HeroSubtitleText.Text = _engine.ActiveNode != null
                         ? $"{_engine.ActiveNode.Name} · {_engine.ActiveNode.ProtocolBadge} · {exitSuffix}"
                         : note;
                     HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("StatusGreen");
                     HeaderStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextPrimary");
+                    HeaderStatusText.Text = note;
+                    break;
+                case EngineState.ConnectedUnverified:
+                    SetOrbVisualState("connected");
+                    HeroTitleText.Text = "Tunnel Unverified";
+                    HeroSubtitleText.Text = _engine.ActiveNode != null
+                        ? $"{_engine.ActiveNode.Name} · Exit probe failed — check Diagnostics"
+                        : note;
+                    HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("StatusAmber");
+                    HeaderStatusText.Foreground = (System.Windows.Media.Brush)FindResource("StatusAmber");
                     HeaderStatusText.Text = note;
                     break;
                 case EngineState.Reconnecting:
@@ -263,6 +273,16 @@ public partial class MainWindow : Window
             RedrawSparkline();
             AppVersionText.Text = $"v{UpdateChecker.CurrentVersion}";
             RefreshCoreGeoBadge();
+            if (!string.IsNullOrWhiteSpace(StateStore.LastLoadWarning))
+            {
+                _engine.Log("[Settings] " + StateStore.LastLoadWarning);
+                System.Windows.MessageBox.Show(
+                    StateStore.LastLoadWarning,
+                    "Saved Settings Backup Created",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            }
+            _ = _engine.CheckAndAdoptPriorKillSwitchAsync();
             _ = AutoCheckUpdatesSilentlyAsync();
         };
     }
@@ -743,6 +763,26 @@ public partial class MainWindow : Window
             return;
         }
 
+        bool isUnencrypted = node.Protocol switch
+        {
+            ProxyProtocol.Vless => string.Equals(node.Security, "none", StringComparison.OrdinalIgnoreCase) &&
+                                   string.Equals(node.Encryption, "none", StringComparison.OrdinalIgnoreCase),
+            ProxyProtocol.Trojan => string.Equals(node.Security, "none", StringComparison.OrdinalIgnoreCase),
+            ProxyProtocol.Vmess => string.Equals(node.Security, "none", StringComparison.OrdinalIgnoreCase) &&
+                                   (string.Equals(node.Encryption, "none", StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(node.Encryption, "zero", StringComparison.OrdinalIgnoreCase)),
+            _ => false
+        };
+        if (isUnencrypted)
+        {
+            var confirm = System.Windows.MessageBox.Show(
+                $"Security Warning:\n\nThe selected node '{node.Name}' ({node.ProtocolBadge}) has NO transport encryption (security=none).\nYour traffic between this PC and the server would be sent in plaintext.\n\nConnect anyway?",
+                "Unencrypted Server Link",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+            if (confirm != MessageBoxResult.Yes) return;
+        }
+
         _isConnecting = true;
         HeroTriageBox.Visibility = Visibility.Collapsed;
         SetOrbVisualState("connecting");
@@ -759,14 +799,25 @@ public partial class MainWindow : Window
             await Task.Run(() => _engine.ConnectAsync(node, routeMode, enforceCleanNetwork: true, extraAllowedHosts: configuredHosts));
             _isConnecting = false;
             SetOrbVisualState("connected");
-            HeroTitleText.Text = "VPN Connected";
-            var exitSuffix = !string.IsNullOrWhiteSpace(_engine.VerifiedExitIp)
-                ? $"Exit {_engine.VerifiedExitIp}"
-                : "True TUN Active";
-            HeroSubtitleText.Text = $"{node.Name} · {node.ProtocolBadge} · {exitSuffix}";
-            HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("StatusGreen");
-            HeaderStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextPrimary");
-            HeaderStatusText.Text = $"Connected · {node.Name} · {exitSuffix}";
+            if (_engine.IsExitVerified)
+            {
+                HeroTitleText.Text = "VPN Connected";
+                var exitSuffix = !string.IsNullOrWhiteSpace(_engine.VerifiedExitIp)
+                    ? $"Exit {_engine.VerifiedExitIp}"
+                    : "Verified 204";
+                HeroSubtitleText.Text = $"{node.Name} · {node.ProtocolBadge} · {exitSuffix}";
+                HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("StatusGreen");
+                HeaderStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextPrimary");
+                HeaderStatusText.Text = $"Connected · {node.Name} · {exitSuffix}";
+            }
+            else
+            {
+                HeroTitleText.Text = "Tunnel Unverified";
+                HeroSubtitleText.Text = $"{node.Name} · Exit probe failed — open Diagnostics";
+                HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("StatusAmber");
+                HeaderStatusText.Foreground = (System.Windows.Media.Brush)FindResource("StatusAmber");
+                HeaderStatusText.Text = $"Tunnel Unverified · {node.Name}";
+            }
         }
         catch (Exception ex)
         {
@@ -1202,19 +1253,10 @@ public partial class MainWindow : Window
     {
         try
         {
+            // Check for app update availability ONLY (shows optional banner; never downloads or
+            // executes upstream Xray/tun2socks binaries automatically without user consent).
             await Task.Delay(4000);
-            if (GeoDataManager.NeedsBackgroundRefresh(_engine.AssetDir))
-            {
-                var (geoOk, geoMsg) = await GeoDataManager.RefreshAsync();
-                _engine.Log($"[Geo] {(geoOk ? "OK" : "Skip")}: {geoMsg}");
-            }
-            if (CoreUpdater.NeedsBackgroundCheck())
-            {
-                var coreRes = await CoreUpdater.CheckAndUpdateAllAsync(_engine.AssetDir, _engine.Log);
-                if (coreRes.AnyUpdated)
-                    _engine.Log($"[Core] Ready: {coreRes.Summary}");
-            }
-            Dispatcher.Invoke(RefreshCoreGeoBadge);
+            await Dispatcher.InvokeAsync(RefreshCoreGeoBadge);
             var upd = await UpdateChecker.CheckForUpdateAsync();
             if (upd != null)
             {

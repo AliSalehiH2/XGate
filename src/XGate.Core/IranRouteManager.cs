@@ -12,7 +12,17 @@ namespace XGate.Core;
 /// </summary>
 public static class IranRouteManager
 {
-    private static readonly string TrackedFilePath = Path.Combine(
+    // Defense-in-depth bounds against poisoned geoip.dat files:
+    // Real Iran IPv4 allocations total ~12–15M addresses across ~1,500–4,000 CIDRs, with no prefix shorter than /10.
+    public const uint MinAllowedIpv4Prefix = 10;
+    public const ulong MaxAllowedTotalIpv4Addresses = 35_000_000UL;
+    public const int MaxAllowedCollapsedCidrs = 10_000;
+
+    private static string ProtectedTrackedFilePath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        "XGate", "runtime", "ir-routes.txt");
+
+    private static string LegacyTrackedFilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "XGate", "ir-routes.txt");
 
@@ -44,6 +54,8 @@ public static class IranRouteManager
                 int end = Math.Min(n, pos + (int)len);
                 int p = pos;
                 string code = "";
+                bool sawOversizedIpv4Prefix = false;
+                uint badPrefix = 0;
                 var cur = new List<(uint Start, uint End)>();
                 while (p < end)
                 {
@@ -86,13 +98,21 @@ public static class IranRouteManager
                                 SkipField(data, ref cp, wt3);
                             }
                         }
-                        if (ipb != null && prefix >= 8 && prefix <= 32)
+                        if (ipb != null)
                         {
-                            uint ip = ((uint)ipb[0] << 24) | ((uint)ipb[1] << 16) | ((uint)ipb[2] << 8) | ipb[3];
-                            uint mask = prefix == 0 ? 0u : (uint.MaxValue << (32 - (int)prefix));
-                            uint start = ip & mask;
-                            uint finish = start | ~mask;
-                            cur.Add((start, finish));
+                            if (prefix < MinAllowedIpv4Prefix || prefix > 32)
+                            {
+                                sawOversizedIpv4Prefix = true;
+                                badPrefix = prefix;
+                            }
+                            else
+                            {
+                                uint ip = ((uint)ipb[0] << 24) | ((uint)ipb[1] << 16) | ((uint)ipb[2] << 8) | ipb[3];
+                                uint mask = uint.MaxValue << (32 - (int)prefix);
+                                uint start = ip & mask;
+                                uint finish = start | ~mask;
+                                cur.Add((start, finish));
+                            }
                         }
                         p = ce;
                     }
@@ -102,7 +122,11 @@ public static class IranRouteManager
                     }
                 }
                 if (code == "ir")
+                {
+                    if (sawOversizedIpv4Prefix)
+                        throw new InvalidDataException($"Refusing untrusted geoip.dat: IR entry contains disallowed IPv4 prefix /{badPrefix} (minimum allowed is /{MinAllowedIpv4Prefix}).");
                     raw.AddRange(cur);
+                }
                 pos = end;
             }
             else
@@ -133,8 +157,16 @@ public static class IranRouteManager
         merged.Add((cs, ceEnd));
 
         var result = new List<(uint NetworkHostOrder, byte Prefix)>(merged.Count + 64);
+        ulong totalCoveredAddresses = 0;
         foreach (var (start, end) in merged)
         {
+            totalCoveredAddresses += (ulong)end - start + 1UL;
+            if (totalCoveredAddresses > MaxAllowedTotalIpv4Addresses)
+            {
+                throw new InvalidDataException(
+                    $"Refusing untrusted geoip.dat: IR IPv4 coverage exceeds safety cap ({totalCoveredAddresses:N0} > {MaxAllowedTotalIpv4Addresses:N0} addresses).");
+            }
+
             ulong cur = start;
             ulong last = end;
             while (cur <= last)
@@ -146,6 +178,11 @@ public static class IranRouteManager
                 int blockLog = Math.Min(maxAlign, maxFit);
                 byte prefix = (byte)(32 - blockLog);
                 result.Add(((uint)cur, prefix));
+                if (result.Count > MaxAllowedCollapsedCidrs)
+                {
+                    throw new InvalidDataException(
+                        $"Refusing untrusted geoip.dat: IR CIDR count exceeds safety cap ({result.Count} > {MaxAllowedCollapsedCidrs}).");
+                }
                 cur += 1UL << blockLog;
             }
         }
@@ -213,8 +250,8 @@ public static class IranRouteManager
 
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(TrackedFilePath)!);
-            File.WriteAllLines(TrackedFilePath, trackLines);
+            var rtDir = CoreUpdater.EnsureAdminOnlyDirectory(Path.GetDirectoryName(ProtectedTrackedFilePath)!);
+            File.WriteAllLines(Path.Combine(rtDir, "ir-routes.txt"), trackLines);
         }
         catch { }
 
@@ -234,12 +271,13 @@ public static class IranRouteManager
             ActiveRoutes.Clear();
         }
 
-        // Also clean any orphaned routes recorded before a crash/restart
-        try
+        // Also clean any orphaned routes recorded before a crash/restart (protected path + legacy path)
+        foreach (var trackFile in new[] { ProtectedTrackedFilePath, LegacyTrackedFilePath })
         {
-            if (File.Exists(TrackedFilePath))
+            try
             {
-                foreach (var line in File.ReadAllLines(TrackedFilePath))
+                if (!File.Exists(trackFile)) continue;
+                foreach (var line in File.ReadAllLines(trackFile))
                 {
                     var parts = line.Split('|');
                     if (parts.Length == 4 &&
@@ -251,10 +289,10 @@ public static class IranRouteManager
                         toDelete.Add((net, pfx, gw, ifIdx));
                     }
                 }
-                File.Delete(TrackedFilePath);
+                File.Delete(trackFile);
             }
+            catch { }
         }
-        catch { }
 
         if (toDelete.Count == 0) return 0;
 
