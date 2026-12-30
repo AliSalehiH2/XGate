@@ -234,11 +234,13 @@ public static class GeoDataManager
         return new GeoMeta();
     }
 
+    private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
+
     private static void SaveMeta(GeoMeta meta)
     {
         try
         {
-            File.WriteAllText(MetaPath, JsonSerializer.Serialize(meta, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(MetaPath, JsonSerializer.Serialize(meta, IndentedJson));
         }
         catch { }
     }

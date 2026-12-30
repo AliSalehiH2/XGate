@@ -43,6 +43,8 @@ public static class UpdateChecker
     private static HttpClient CreateDirectClient(TimeSpan timeout) =>
         CoreHttp.CreateDirectClient(timeout, "XGate-Windows", CurrentVersion);
 
+    private static readonly JsonSerializerOptions CaseInsensitiveJson = new() { PropertyNameCaseInsensitive = true };
+
     public static async Task<WindowsUpdateManifest?> CheckForUpdateAsync(CancellationToken ct = default)
     {
         using var http = CreateDirectClient(TimeSpan.FromSeconds(12));
@@ -50,10 +52,7 @@ public static class UpdateChecker
         if (!resp.IsSuccessStatusCode) return null;
 
         var json = await resp.Content.ReadAsStringAsync(ct);
-        var manifest = JsonSerializer.Deserialize<WindowsUpdateManifest>(
-            json,
-            new JsonSerializerOptions { PropertyNameCaseInsensitive = true }
-        );
+        var manifest = JsonSerializer.Deserialize<WindowsUpdateManifest>(json, CaseInsensitiveJson);
         if (manifest == null || string.IsNullOrWhiteSpace(manifest.Version)) return null;
 
         return IsNewer(manifest.Version, CurrentVersion) ? manifest : null;
@@ -169,10 +168,14 @@ try {{
         if (string.IsNullOrWhiteSpace(manifest.DownloadUrl) || !manifest.DownloadUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Invalid HTTPS update download URL.");
 
-        var tempDir = Path.Combine(Path.GetTempPath(), "XGateUpdates");
-        Directory.CreateDirectory(tempDir);
+        // Stage full installer inside ACL+Owner-locked ProgramData\XGate\updates (never world-writable %TEMP%!)
+        var updateDir = WindowsNetworkCleaner.IsAdministrator()
+            ? CoreUpdater.EnsureAdminOnlyDirectory(
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "XGate", "updates"))
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XGate", "updates");
+        Directory.CreateDirectory(updateDir);
         var fileName = $"XGate-Setup-{SanitizeFileSegment(manifest.Version)}.exe";
-        var destPath = Path.Combine(tempDir, fileName);
+        var destPath = Path.Combine(updateDir, fileName);
 
         await DownloadFileVerifiedAsync(manifest.DownloadUrl, manifest.SizeBytes, manifest.Sha256, destPath, progress, ct);
         return destPath;

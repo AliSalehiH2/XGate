@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -44,6 +45,7 @@ public sealed class RegistryValueBackup
     public string Kind { get; set; } = "";
     public string? StringValue { get; set; }
     public int? DwordValue { get; set; }
+    public string? Base64BinaryValue { get; set; }
 }
 
 public sealed class WindowsNetworkBackup
@@ -53,6 +55,9 @@ public sealed class WindowsNetworkBackup
     public bool StrictModified { get; set; }
     public string? Ipv6BindingAlias { get; set; }
     public bool? Ipv6WasEnabled { get; set; }
+    public string? TeredoOriginalState { get; set; }
+    public string? IsatapOriginalState { get; set; }
+    public string? SixToFourOriginalState { get; set; }
     public Dictionary<string, RegistryValueBackup> HkcuValues { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, RegistryValueBackup> HklmValues { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
@@ -67,6 +72,8 @@ public static class WindowsNetworkCleaner
     public const string StrictFwPrefix = "XGate-Strict-";
     public const string KillSwitchFwPrefix = "XGate-KillSwitch-";
     public const string Ipv6BlockFwRule = "XGate-IPv6-Block";
+
+    private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
 
     private static readonly string[] ProxyEnvNames =
     [
@@ -142,7 +149,7 @@ public static class WindowsNetworkCleaner
             using var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
             if (k != null)
             {
-                hkcuEnabled = Convert.ToInt32(k.GetValue("ProxyEnable") ?? 0) != 0;
+                hkcuEnabled = Convert.ToInt32(k.GetValue("ProxyEnable") ?? 0, CultureInfo.InvariantCulture) != 0;
                 hkcuServer = k.GetValue("ProxyServer")?.ToString() ?? "";
                 hkcuPac = k.GetValue("AutoConfigURL")?.ToString() ?? "";
             }
@@ -154,7 +161,7 @@ public static class WindowsNetworkCleaner
             using var k = Registry.LocalMachine.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
             if (k != null)
             {
-                hklmEnabled = Convert.ToInt32(k.GetValue("ProxyEnable") ?? 0) != 0 ||
+                hklmEnabled = Convert.ToInt32(k.GetValue("ProxyEnable") ?? 0, CultureInfo.InvariantCulture) != 0 ||
                               !string.IsNullOrWhiteSpace(k.GetValue("AutoConfigURL")?.ToString());
             }
         }
@@ -203,7 +210,7 @@ public static class WindowsNetworkCleaner
         {
             var file = path ?? BackupFilePath;
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-            File.WriteAllText(file, JsonSerializer.Serialize(backup, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(file, JsonSerializer.Serialize(backup, IndentedJson));
         }
         catch { }
     }
@@ -226,8 +233,9 @@ public static class WindowsNetworkCleaner
             {
                 Existed = true,
                 Kind = kind.ToString(),
-                DwordValue = kind == RegistryValueKind.DWord ? Convert.ToInt32(val) : null,
-                StringValue = kind != RegistryValueKind.DWord ? val.ToString() : null
+                DwordValue = kind == RegistryValueKind.DWord ? Convert.ToInt32(val, CultureInfo.InvariantCulture) : null,
+                Base64BinaryValue = kind == RegistryValueKind.Binary && val is byte[] bytes ? Convert.ToBase64String(bytes) : null,
+                StringValue = kind is not RegistryValueKind.DWord and not RegistryValueKind.Binary ? val.ToString() : null
             };
         }
         catch
@@ -257,6 +265,8 @@ public static class WindowsNetworkCleaner
                     if (k == null) continue;
                     if (entry.DwordValue.HasValue && string.Equals(entry.Kind, nameof(RegistryValueKind.DWord), StringComparison.OrdinalIgnoreCase))
                         k.SetValue(valueName, entry.DwordValue.Value, RegistryValueKind.DWord);
+                    else if (!string.IsNullOrEmpty(entry.Base64BinaryValue) && string.Equals(entry.Kind, nameof(RegistryValueKind.Binary), StringComparison.OrdinalIgnoreCase))
+                        k.SetValue(valueName, Convert.FromBase64String(entry.Base64BinaryValue), RegistryValueKind.Binary);
                     else if (entry.StringValue != null)
                         k.SetValue(valueName, entry.StringValue, RegistryValueKind.String);
                 }
@@ -289,21 +299,53 @@ public static class WindowsNetworkCleaner
                     catch { }
                 }
 
-                if (IsAdministrator() && !string.IsNullOrWhiteSpace(backup.Ipv6BindingAlias) && backup.Ipv6WasEnabled == true)
+                if (IsAdministrator())
                 {
-                    var esc = backup.Ipv6BindingAlias.Replace("'", "''");
-                    RunHiddenSync("powershell.exe",
-                        $"-NoProfile -NonInteractive -Command \"Enable-NetAdapterBinding -Name '{esc}' -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue\"");
+                    if (!string.IsNullOrWhiteSpace(backup.Ipv6BindingAlias) && backup.Ipv6WasEnabled == true)
+                    {
+                        var esc = backup.Ipv6BindingAlias.Replace("'", "''");
+                        RunHiddenSync("powershell.exe",
+                            $"-NoProfile -NonInteractive -Command \"Enable-NetAdapterBinding -Name '{esc}' -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue\"");
+                    }
+                    if (!string.IsNullOrWhiteSpace(backup.TeredoOriginalState))
+                        RunHiddenSync("netsh.exe", $"interface teredo set state {NormalizeNetshTransitionState(backup.TeredoOriginalState)}");
+                    if (!string.IsNullOrWhiteSpace(backup.IsatapOriginalState))
+                        RunHiddenSync("netsh.exe", $"interface isatap set state {NormalizeNetshTransitionState(backup.IsatapOriginalState)}");
+                    if (!string.IsNullOrWhiteSpace(backup.SixToFourOriginalState))
+                        RunHiddenSync("netsh.exe", $"interface 6to4 set state {NormalizeNetshTransitionState(backup.SixToFourOriginalState)}");
                 }
             }
 
             try { File.Delete(file); } catch { }
-            log?.Invoke("[Clean] Restored original Windows network & browser settings from pre-XGate backup.");
+            log?.Invoke("[Clean] Restored original Windows WinINet, WinHTTP, IPv6 transition & browser settings from pre-XGate backup.");
         }
         catch (Exception ex)
         {
             log?.Invoke($"[Clean] Backup restore warning: {ex.Message}");
         }
+    }
+
+    private static string NormalizeNetshTransitionState(string raw)
+    {
+        var s = raw.Trim().ToLowerInvariant();
+        return s is "default" or "disabled" or "enabled" or "client" or "enterpriseclient" or "automatic" ? s : "default";
+    }
+
+    private static string QueryNetshTransitionState(string subCmd)
+    {
+        var (rc, output) = RunHiddenSyncWithResult("netsh.exe", $"interface {subCmd} show state");
+        if (rc != 0 || string.IsNullOrWhiteSpace(output)) return "default";
+        foreach (var line in output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var lower = line.Trim().ToLowerInvariant();
+            if (lower.Contains("disabled")) return "disabled";
+            if (lower.Contains("enterpriseclient")) return "enterpriseclient";
+            if (lower.Contains("client")) return "client";
+            if (lower.Contains("enabled")) return "enabled";
+            if (lower.Contains("automatic")) return "automatic";
+            if (lower.Contains("default")) return "default";
+        }
+        return "default";
     }
 
     /// <summary>
@@ -320,14 +362,17 @@ public static class WindowsNetworkCleaner
         if (backup != null)
         {
             const string inet = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+            const string inetConn = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings\Connections";
             SnapshotValue(backup.HkcuValues, Registry.CurrentUser, inet, "ProxyEnable");
             SnapshotValue(backup.HkcuValues, Registry.CurrentUser, inet, "ProxyServer");
             SnapshotValue(backup.HkcuValues, Registry.CurrentUser, inet, "AutoDetect");
             SnapshotValue(backup.HkcuValues, Registry.CurrentUser, inet, "AutoConfigURL");
+            SnapshotValue(backup.HkcuValues, Registry.CurrentUser, inetConn, "DefaultConnectionSettings");
             if (isAdmin)
             {
                 SnapshotValue(backup.HklmValues, Registry.LocalMachine, inet, "ProxyEnable");
                 SnapshotValue(backup.HklmValues, Registry.LocalMachine, inet, "AutoConfigURL");
+                SnapshotValue(backup.HklmValues, Registry.LocalMachine, inetConn, "WinHttpSettings");
                 if (disableSmhnr)
                 {
                     const string dnsPol = @"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient";
@@ -398,13 +443,10 @@ public static class WindowsNetworkCleaner
                     using var uEnv = Registry.CurrentUser.OpenSubKey(@"Environment", writable: true);
                     if (uEnv != null)
                     {
-                        foreach (var name in ProxyEnvNames)
+                        foreach (var name in ProxyEnvNames.Where(n => uEnv.GetValue(n) != null))
                         {
-                            if (uEnv.GetValue(name) != null)
-                            {
-                                uEnv.DeleteValue(name, throwOnMissingValue: false);
-                                changedEnv = true;
-                            }
+                            uEnv.DeleteValue(name, throwOnMissingValue: false);
+                            changedEnv = true;
                         }
                     }
                 }
@@ -415,13 +457,10 @@ public static class WindowsNetworkCleaner
                     using var mEnv = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Session Manager\Environment", writable: true);
                     if (mEnv != null)
                     {
-                        foreach (var name in ProxyEnvNames)
+                        foreach (var name in ProxyEnvNames.Where(n => mEnv.GetValue(n) != null))
                         {
-                            if (mEnv.GetValue(name) != null)
-                            {
-                                mEnv.DeleteValue(name, throwOnMissingValue: false);
-                                changedEnv = true;
-                            }
+                            mEnv.DeleteValue(name, throwOnMissingValue: false);
+                            changedEnv = true;
                         }
                     }
                 }
@@ -455,13 +494,19 @@ public static class WindowsNetworkCleaner
     /// Blocks outbound global IPv6 unicast traffic (2000::/3) via Windows Firewall while the IPv4 Wintun
     /// tunnel is active — prevents IPv6 leaks in Global, Bypass IR, and Strict modes without mutating adapter bindings.
     /// </summary>
-    public static void EnableIpv6LeakBlock(Action<string>? log = null)
+    public static bool EnableIpv6LeakBlock(Action<string>? log = null)
     {
-        if (!IsAdministrator()) return;
+        if (!IsAdministrator()) return false;
         RemoveIpv6LeakBlock();
-        RunHiddenSync("netsh.exe",
+        var (rc, output) = RunHiddenSyncWithResult("netsh.exe",
             $"advfirewall firewall add rule name=\"{Ipv6BlockFwRule}\" dir=out action=block remoteip=2000::/3 enable=yes profile=any");
-        log?.Invoke("[IPv6] Enabled outbound IPv6 leak-block firewall rule (2000::/3) for active IPv4 tunnel.");
+        if (rc == 0)
+        {
+            log?.Invoke("[IPv6] Enabled outbound IPv6 leak-block firewall rule (2000::/3) for active IPv4 tunnel.");
+            return true;
+        }
+        log?.Invoke($"[IPv6] Warning: failed to add IPv6 leak-block rule (rc={rc}): {output}");
+        return false;
     }
 
     public static void RemoveIpv6LeakBlock()
@@ -472,26 +517,45 @@ public static class WindowsNetworkCleaner
 
     // ==================== Firewall Kill Switch ====================
 
-    /// <summary>
-    /// Engages a physical-uplink Windows Firewall Kill Switch that excludes the exact VPN server IPv4
-    /// and private LAN/loopback ranges (necessary because Windows Defender Firewall evaluates Block rules
-    /// with higher precedence than Allow rules). Traffic through XGate-VPN Wintun stays open.
-    /// Remains locked if the tunnel dies unexpectedly until explicit Disconnect or recovery.
-    /// </summary>
-    public static void EnableKillSwitchForServer(string physicalAlias, string serverIpv4, Action<string>? log = null)
+    public static bool EnableKillSwitchForServer(string physicalAlias, string serverIpv4, Action<string>? log = null)
     {
-        if (!IsAdministrator() || string.IsNullOrWhiteSpace(physicalAlias)) return;
-        RemoveKillSwitch();
         if (!IPAddress.TryParse(serverIpv4, out var srv) || srv.AddressFamily != AddressFamily.InterNetwork)
-            return;
+            return false;
+        return EnableKillSwitchForServers(physicalAlias, [srv], log);
+    }
 
-        var ranges = BuildPublicRangesExcluding(srv);
+    /// <summary>
+    /// Engages a verified physical-uplink Windows Firewall Kill Switch that excludes the allowed VPN
+    /// server IPv4 address(es) (all resolved A records + configured nodes so CDNs &amp; latency pings keep working)
+    /// and private LAN/loopback ranges. Returns true ONLY if the firewall rule is confirmed active.
+    /// </summary>
+    public static bool EnableKillSwitchForServers(string physicalAlias, IEnumerable<IPAddress> allowedServerIps, Action<string>? log = null)
+    {
+        if (!IsAdministrator() || string.IsNullOrWhiteSpace(physicalAlias)) return false;
+        RemoveKillSwitch();
+
+        var v4List = allowedServerIps
+            .Where(ip => ip.AddressFamily == AddressFamily.InterNetwork)
+            .Distinct()
+            .ToList();
+        if (v4List.Count == 0) return false;
+
+        var ranges = BuildPublicRangesExcluding(v4List);
         var remoteExpr = string.Join(",", ranges.Select(r => $"'{r}'"));
         var escAlias = physicalAlias.Replace("'", "''");
         string ps =
-            $"New-NetFirewallRule -Name '{KillSwitchFwPrefix}Block-Out' -DisplayName 'XGate Kill Switch Outbound Block' -Direction Outbound -Action Block -InterfaceAlias '{escAlias}' -RemoteAddress {remoteExpr} -Profile Any -ErrorAction SilentlyContinue | Out-Null;";
-        RunHiddenSync("powershell.exe", $"-NoProfile -NonInteractive -Command \"{ps}\"", timeoutMs: 8000);
-        log?.Invoke($"[KillSwitch] Armed physical-uplink firewall kill switch on '{physicalAlias}' (only VPN endpoint + LAN/Wintun allowed).");
+            $"$ErrorActionPreference='Stop'; " +
+            $"New-NetFirewallRule -Name '{KillSwitchFwPrefix}Block-Out' -DisplayName 'XGate Kill Switch Outbound Block' -Direction Outbound -Action Block -InterfaceAlias '{escAlias}' -RemoteAddress {remoteExpr} -Profile Any | Out-Null; " +
+            $"$r = Get-NetFirewallRule -Name '{KillSwitchFwPrefix}Block-Out'; if (-not $r) {{ exit 1 }}";
+        var (rc, output) = RunHiddenSyncWithResult("powershell.exe", $"-NoProfile -NonInteractive -Command \"{ps}\"", timeoutMs: 10000);
+        if (rc == 0)
+        {
+            log?.Invoke($"[KillSwitch] Verified physical-uplink firewall kill switch armed on '{physicalAlias}' ({v4List.Count} VPN endpoint IP(s) + LAN/Wintun allowed).");
+            return true;
+        }
+
+        log?.Invoke($"[KillSwitch] WARNING: failed to arm firewall kill switch on '{physicalAlias}' (rc={rc}): {output}");
+        return false;
     }
 
     public static void RemoveKillSwitch()
@@ -502,13 +566,24 @@ public static class WindowsNetworkCleaner
             timeoutMs: 6000);
     }
 
+    public static List<string> BuildPublicRangesExcluding(IPAddress serverIp) =>
+        BuildPublicRangesExcluding([serverIp]);
+
     /// <summary>
-    /// Computes public IPv4 ranges excluding RFC1918/loopback/link-local AND the single VPN server IPv4.
+    /// Computes public IPv4 ranges excluding RFC1918/loopback/link-local AND one or more VPN server IPv4s.
     /// </summary>
-    public static List<string> BuildPublicRangesExcluding(IPAddress serverIp)
+    public static List<string> BuildPublicRangesExcluding(IEnumerable<IPAddress> excludedIps)
     {
-        var b = serverIp.GetAddressBytes();
-        uint srv = ((uint)b[0] << 24) | ((uint)b[1] << 16) | ((uint)b[2] << 8) | b[3];
+        var excluded = excludedIps
+            .Where(ip => ip.AddressFamily == AddressFamily.InterNetwork)
+            .Select(ip =>
+            {
+                var b = ip.GetAddressBytes();
+                return ((uint)b[0] << 24) | ((uint)b[1] << 16) | ((uint)b[2] << 8) | b[3];
+            })
+            .Distinct()
+            .OrderBy(v => v)
+            .ToList();
 
         // Public IPv4 blocks (excluding 0/8, 10/8, 127/8, 169.254/16, 172.16/12, 192.168/16, 224+/4)
         (uint Start, uint End)[] baseRanges =
@@ -521,18 +596,21 @@ public static class WindowsNetworkCleaner
             (0xC0A90000u, 0xDFFFFFFFu), // 192.169.0.0 - 223.255.255.255
         ];
 
-        var result = new List<string>(baseRanges.Length + 1);
-        foreach (var (start, end) in baseRanges)
+        var result = new List<string>(baseRanges.Length + excluded.Count);
+        foreach (var (baseStart, baseEnd) in baseRanges)
         {
-            if (srv < start || srv > end)
+            uint cursor = baseStart;
+            foreach (var ip in excluded)
             {
-                result.Add($"{UintToIp(start)}-{UintToIp(end)}");
+                if (ip < cursor) continue;
+                if (ip > baseEnd) break;
+                if (ip > cursor)
+                    result.Add($"{UintToIp(cursor)}-{UintToIp(ip - 1)}");
+                if (ip == uint.MaxValue) { cursor = uint.MaxValue; break; }
+                cursor = ip + 1;
             }
-            else
-            {
-                if (srv > start) result.Add($"{UintToIp(start)}-{UintToIp(srv - 1)}");
-                if (srv < end) result.Add($"{UintToIp(srv + 1)}-{UintToIp(end)}");
-            }
+            if (cursor <= baseEnd)
+                result.Add($"{UintToIp(cursor)}-{UintToIp(baseEnd)}");
         }
         return result;
     }
@@ -553,6 +631,9 @@ public static class WindowsNetworkCleaner
             backup.Ipv6BindingAlias = physicalAlias;
             backup.Ipv6WasEnabled = QueryIpv6BindingEnabled(physicalAlias);
         }
+        backup.TeredoOriginalState ??= QueryNetshTransitionState("teredo");
+        backup.IsatapOriginalState ??= QueryNetshTransitionState("isatap");
+        backup.SixToFourOriginalState ??= QueryNetshTransitionState("6to4");
         backup.StrictModified = true;
         SaveBackup(backup);
 
@@ -892,6 +973,11 @@ public static class WindowsNetworkCleaner
 
     private static void RunHiddenSync(string exe, string args, int timeoutMs = 4000)
     {
+        _ = RunHiddenSyncWithResult(exe, args, timeoutMs);
+    }
+
+    private static (int ExitCode, string Output) RunHiddenSyncWithResult(string exe, string args, int timeoutMs = 4000)
+    {
         try
         {
             var psi = new ProcessStartInfo(SystemTools.Resolve(exe), args)
@@ -903,9 +989,21 @@ public static class WindowsNetworkCleaner
             };
             StripProxyVars(psi.Environment);
             using var p = Process.Start(psi);
-            p?.WaitForExit(timeoutMs);
+            if (p == null) return (-1, "process start failed");
+            var oTask = p.StandardOutput.ReadToEndAsync();
+            var eTask = p.StandardError.ReadToEndAsync();
+            if (!p.WaitForExit(timeoutMs))
+            {
+                try { p.Kill(true); } catch { }
+                return (-2, "timeout");
+            }
+            var combined = (oTask.GetAwaiter().GetResult() + " " + eTask.GetAwaiter().GetResult()).Trim();
+            return (p.ExitCode, combined);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            return (-1, ex.Message);
+        }
     }
 
     // ==================== Win32 P/Invoke ====================

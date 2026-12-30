@@ -29,6 +29,8 @@ public sealed class TrueVpnEngine : IDisposable
     private string? _bypassServerIp;
     private string? _strictLockedAlias;
     private string? _activeUplinkGateway;
+    private string? _activeConfigPath;
+    private List<IPAddress> _activeAllowedServerIps = [];
     private long _prevRx;
     private long _prevTx;
     private DateTime _prevSampleUtc = DateTime.UtcNow;
@@ -96,13 +98,17 @@ public sealed class TrueVpnEngine : IDisposable
         WindowsNetworkCleaner.ForceCleanNetwork(clearEnvVars: clearEnvVars, disableSmhnr: true, saveBackup: true, log: Log);
     }
 
-    public async Task ConnectAsync(ServerNode node, VpnRouteMode routeMode, bool enforceCleanNetwork = true)
+    public async Task ConnectAsync(
+        ServerNode node,
+        VpnRouteMode routeMode,
+        bool enforceCleanNetwork = true,
+        IEnumerable<string>? extraAllowedHosts = null)
     {
         await _opLock.WaitAsync();
         try
         {
-            await ConnectCoreAsync(node, routeMode, enforceCleanNetwork, keepWatchdogAlive: false, keepKillSwitchOnFailure: false);
-            StartWatchdog(node, routeMode);
+            await ConnectCoreAsync(node, routeMode, enforceCleanNetwork, keepWatchdogAlive: false, keepKillSwitchOnFailure: false, extraAllowedHosts: extraAllowedHosts);
+            StartWatchdog(node, routeMode, extraAllowedHosts?.ToList());
         }
         finally
         {
@@ -115,7 +121,8 @@ public sealed class TrueVpnEngine : IDisposable
         VpnRouteMode routeMode,
         bool enforceCleanNetwork,
         bool keepWatchdogAlive,
-        bool keepKillSwitchOnFailure)
+        bool keepKillSwitchOnFailure,
+        IEnumerable<string>? extraAllowedHosts = null)
     {
         try
         {
@@ -124,7 +131,7 @@ public sealed class TrueVpnEngine : IDisposable
             Log($"[VPN] Connecting {node.Name} ({node.ProtocolBadge}) [{routeMode}]...");
             SetEngineState(keepWatchdogAlive ? EngineState.Reconnecting : EngineState.Connecting, $"Preparing {node.Name}…");
 
-            // 1. Back up and temporarily set WinINet Direct (NEVER deletes User/Machine proxy env vars silently!)
+            // 1. Back up (incl. DefaultConnectionSettings + WinHttpSettings) & temporarily set WinINet Direct
             if (enforceCleanNetwork)
             {
                 StatusChanged?.Invoke("Backing up & cleaning system proxy…");
@@ -135,16 +142,35 @@ public sealed class TrueVpnEngine : IDisposable
             var uplink = WindowsNetworkCleaner.GetBestPhysicalUplink(TunInterfaceName);
             ActivePhysicalAlias = uplink.Alias;
 
-            var serverIp = await ResolveIpv4Async(node.Host);
-            if (IPAddress.TryParse(serverIp, out var sip) && NetworkDoctor.IsIranSinkholeIp(sip))
+            var resolvedIps = await ResolveAllIpv4Async(node.Host);
+            var serverIp = resolvedIps[0].ToString();
+            if (NetworkDoctor.IsIranSinkholeIp(resolvedIps[0]))
                 throw new InvalidOperationException($"ISP DNS poisoned '{node.Host}' -> {serverIp}. Open Diagnostics or switch to a numeric IP node.");
-            Log($"[Route] Physical uplink '{uplink.Alias}' (if={uplink.IfIndex}, ip={uplink.LocalIpv4}, gw={uplink.Gateway}) -> Server {serverIp}");
+            Log($"[Route] Physical uplink '{uplink.Alias}' (if={uplink.IfIndex}, ip={uplink.LocalIpv4}, gw={uplink.Gateway}) -> Server {serverIp} ({resolvedIps.Count} A-record(s))");
 
-            // 3. Build & validate Xray config (with sockopt.interface bound to physical uplink + DoH dns-out)
+            // Collect all allowed VPN endpoint IPv4s (all A records of active server + any numeric IPv4s of user's other configured nodes so Test Pings work!)
+            var allowedIps = new List<IPAddress>(resolvedIps);
+            if (extraAllowedHosts != null)
+            {
+                foreach (var h in extraAllowedHosts)
+                {
+                    if (IPAddress.TryParse(h?.Trim(), out var ip) && ip.AddressFamily == AddressFamily.InterNetwork && !NetworkDoctor.IsIranSinkholeIp(ip))
+                        allowedIps.Add(ip);
+                }
+            }
+            _activeAllowedServerIps = allowedIps.Distinct().ToList();
+
+            // 3. Build & validate Xray config pinned to exact resolvedServerIp (prevents CDN/DNS drift vs Kill Switch!)
+            //    Store active-xray.json inside Admin-only no-user-read ProgramData\XGate\runtime\ so non-admin processes cannot read passwords!
             var activeXrayExe = CoreUpdater.ResolveActiveXrayExe(_assetDir);
             var activeTunExe = CoreUpdater.ResolveActiveTun2SocksExe(_assetDir);
-            var cfgJson = XrayConfigBuilder.BuildJson(node, routeMode, XrayConfigBuilder.LocalSocksPort, uplink.Alias);
-            var cfgPath = Path.Combine(_dataDir, "active-xray.json");
+            var cfgJson = XrayConfigBuilder.BuildJson(node, routeMode, XrayConfigBuilder.LocalSocksPort, uplink.Alias, resolvedServerIp: serverIp);
+            var runtimeDir = WindowsNetworkCleaner.IsAdministrator()
+                ? CoreUpdater.EnsureAdminOnlyDirectory(
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "XGate", "runtime"))
+                : _dataDir;
+            var cfgPath = Path.Combine(runtimeDir, "active-xray.json");
+            _activeConfigPath = cfgPath;
             await File.WriteAllTextAsync(cfgPath, cfgJson);
 
             var testPsi = new ProcessStartInfo(activeXrayExe, $"run -test -c \"{cfgPath}\"")
@@ -270,15 +296,18 @@ public sealed class TrueVpnEngine : IDisposable
                 StatusChanged?.Invoke("Applying direct Iran bypass routes…");
                 var geoIpPath = Path.Combine(geoDir, "geoip.dat");
                 IranRouteManager.InstallRoutes(geoIpPath, uplink.IfIndex, uplink.Gateway, serverIp, Log);
-                // BypassIran requires direct physical-NIC egress for Iran IPs, so physical-NIC kill switch stays off
                 WindowsNetworkCleaner.RemoveKillSwitch();
                 _killSwitchActive = false;
             }
             else if (KillSwitchEnabled)
             {
-                // Global & Strict modes: arm physical-NIC Kill Switch so traffic cannot leak if the tunnel drops!
-                WindowsNetworkCleaner.EnableKillSwitchForServer(uplink.Alias, serverIp, Log);
-                _killSwitchActive = true;
+                // Global & Strict modes: arm & VERIFY physical-NIC Kill Switch (never falsely claim armed if rule fails!)
+                _killSwitchActive = WindowsNetworkCleaner.EnableKillSwitchForServers(uplink.Alias, _activeAllowedServerIps, Log);
+            }
+            else
+            {
+                WindowsNetworkCleaner.RemoveKillSwitch();
+                _killSwitchActive = false;
             }
 
             if (routeMode == VpnRouteMode.StrictAntiLeak)
@@ -361,7 +390,7 @@ public sealed class TrueVpnEngine : IDisposable
         return false;
     }
 
-    private void StartWatchdog(ServerNode node, VpnRouteMode routeMode)
+    private void StartWatchdog(ServerNode node, VpnRouteMode routeMode, List<string>? extraAllowedHosts = null)
     {
         StopWatchdog();
         _watchdogCts = new CancellationTokenSource();
@@ -411,7 +440,8 @@ public sealed class TrueVpnEngine : IDisposable
                                     routeMode,
                                     enforceCleanNetwork: false,
                                     keepWatchdogAlive: true,
-                                    keepKillSwitchOnFailure: _killSwitchActive);
+                                    keepKillSwitchOnFailure: _killSwitchActive,
+                                    extraAllowedHosts: extraAllowedHosts);
                                 return true;
                             }
                             catch (Exception ex)
@@ -512,6 +542,7 @@ public sealed class TrueVpnEngine : IDisposable
 
         KillProcess(ref _tunProc);
         KillProcess(ref _xrayProc);
+        ShredActiveConfigFile();
 
         if (restoreBackup)
         {
@@ -644,14 +675,33 @@ public sealed class TrueVpnEngine : IDisposable
         RunCmdSync("route.exe", $"delete 128.0.0.0 mask 128.0.0.0 {TunGatewayIp}");
     }
 
-    private static async Task<string> ResolveIpv4Async(string host)
+    private void ShredActiveConfigFile()
+    {
+        var path = _activeConfigPath;
+        _activeConfigPath = null;
+        if (string.IsNullOrWhiteSpace(path)) return;
+        try
+        {
+            if (File.Exists(path))
+            {
+                var len = new FileInfo(path).Length;
+                if (len > 0 && len < 1_048_576)
+                    File.WriteAllBytes(path, new byte[len]);
+                File.Delete(path);
+            }
+        }
+        catch { }
+    }
+
+    private static async Task<List<IPAddress>> ResolveAllIpv4Async(string host)
     {
         if (IPAddress.TryParse(host, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork)
-            return ip.ToString();
+            return [ip];
         var addrs = await Dns.GetHostAddressesAsync(host);
-        var v4 = addrs.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork)
-                 ?? throw new InvalidOperationException($"Could not resolve IPv4 for '{host}'.");
-        return v4.ToString();
+        var v4s = addrs.Where(a => a.AddressFamily == AddressFamily.InterNetwork).Distinct().ToList();
+        if (v4s.Count == 0)
+            throw new InvalidOperationException($"Could not resolve IPv4 for '{host}'.");
+        return v4s;
     }
 
     private static async Task<bool> WaitForLocalTcpAsync(int port, Process proc, TimeSpan timeout)

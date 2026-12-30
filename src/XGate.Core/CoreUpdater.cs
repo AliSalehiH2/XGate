@@ -46,51 +46,115 @@ public static class CoreUpdater
     private static string MetaPath => Path.Combine(LocalCoreDir, "meta.json");
 
     /// <summary>
-    /// Creates (if needed) and hardens a directory so ONLY Administrators and SYSTEM have write/modify rights.
-    /// Builtin Users get ReadAndExecute only (needed for read-only inspection). Requires Admin privileges.
+    /// Creates (if needed) and hardens a directory (and its XGate parent under ProgramData) so:
+    /// 1) Neither the directory nor its parent is a symlink/junction (ReparsePoint),
+    /// 2) Owner is strictly BUILTIN\Administrators (prevents pre-creation owner WRITE_DAC hijacking),
+    /// 3) ONLY Administrators and SYSTEM have write/modify rights (Users get ReadAndExecute only).
     /// </summary>
     public static string EnsureAdminOnlyDirectory(string dir)
     {
         if (!WindowsNetworkCleaner.IsAdministrator())
             throw new UnauthorizedAccessException("Administrator privileges are required to manage protected XGate core directories.");
 
-        var parent = Path.GetDirectoryName(dir);
-        if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent))
-            Directory.CreateDirectory(parent);
+        var programDataXGate = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "XGate");
+        HardenSingleAdminDirectory(programDataXGate, allowUsersRead: true);
 
-        var di = Directory.CreateDirectory(dir);
-        var sec = new DirectorySecurity();
-        sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        if (!string.Equals(Path.GetFullPath(dir).TrimEnd('\\'), Path.GetFullPath(programDataXGate).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+        {
+            HardenSingleAdminDirectory(dir, allowUsersRead: !dir.EndsWith("runtime", StringComparison.OrdinalIgnoreCase));
+        }
 
+        return dir;
+    }
+
+    private static void HardenSingleAdminDirectory(string dir, bool allowUsersRead)
+    {
         var adminSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
         var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
         var usersSid = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
 
+        if (Directory.Exists(dir))
+        {
+            var existing = new DirectoryInfo(dir);
+            if ((existing.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new UnauthorizedAccessException($"Refusing to use symlink/reparse point directory: {dir}");
+
+            // If a non-admin pre-created this directory, refuse/wipe any untrusted contents before taking ownership!
+            var curOwner = existing.GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+            if (curOwner != null && !IsTrustedAdminSid(curOwner))
+            {
+                try
+                {
+                    foreach (var f in Directory.GetFiles(dir))
+                        SafeDelete(f);
+                }
+                catch { }
+            }
+        }
+        else
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        var di = new DirectoryInfo(dir);
+        if ((di.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new UnauthorizedAccessException($"Refusing to use symlink/reparse point directory: {dir}");
+
+        var sec = new DirectorySecurity();
+        sec.SetOwner(adminSid);
+        sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+
         const InheritanceFlags inh = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
         sec.AddAccessRule(new FileSystemAccessRule(adminSid, FileSystemRights.FullControl, inh, PropagationFlags.None, AccessControlType.Allow));
         sec.AddAccessRule(new FileSystemAccessRule(systemSid, FileSystemRights.FullControl, inh, PropagationFlags.None, AccessControlType.Allow));
-        sec.AddAccessRule(new FileSystemAccessRule(usersSid, FileSystemRights.ReadAndExecute, inh, PropagationFlags.None, AccessControlType.Allow));
+        if (allowUsersRead)
+        {
+            sec.AddAccessRule(new FileSystemAccessRule(usersSid, FileSystemRights.ReadAndExecute, inh, PropagationFlags.None, AccessControlType.Allow));
+        }
 
         di.SetAccessControl(sec);
-        return dir;
+    }
+
+    private static bool IsTrustedAdminSid(SecurityIdentifier? sid)
+    {
+        if (sid == null) return false;
+        var adminSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        var trustedInstallerSid = new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
+        return sid == adminSid || sid == systemSid || sid == trustedInstallerSid;
     }
 
     /// <summary>
-    /// Verifies that the directory exists and grants NO Write/Modify/FullControl permissions to any
-    /// non-administrative principal (Users, Authenticated Users, Everyone, etc.).
+    /// Verifies that the directory (and its parent under ProgramData\XGate) exists, is NOT a reparse point,
+    /// is OWNED strictly by Administrators/SYSTEM/TrustedInstaller (prevents pre-creation WRITE_DAC hijack),
+    /// has inheritance disabled, and grants NO Write/Modify/FullControl permissions to any non-admin principal.
     /// </summary>
     public static bool IsDirectoryAdminLocked(string dir)
+    {
+        if (!IsSingleDirectoryAdminLocked(dir)) return false;
+        var parent = Path.GetDirectoryName(Path.GetFullPath(dir).TrimEnd('\\'));
+        if (!string.IsNullOrWhiteSpace(parent) &&
+            string.Equals(Path.GetFileName(parent), "XGate", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!IsSingleDirectoryAdminLocked(parent)) return false;
+        }
+        return true;
+    }
+
+    private static bool IsSingleDirectoryAdminLocked(string dir)
     {
         try
         {
             if (!Directory.Exists(dir)) return false;
             var di = new DirectoryInfo(dir);
-            var sec = di.GetAccessControl(AccessControlSections.Access);
+            if ((di.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+
+            var sec = di.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
             if (!sec.AreAccessRulesProtected) return false;
 
-            var adminSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-            var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-            var trustedInstallerSid = new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
+            var owner = sec.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+            if (!IsTrustedAdminSid(owner)) return false;
 
             const FileSystemRights dangerousWrite =
                 FileSystemRights.Write |
@@ -108,11 +172,27 @@ public static class CoreUpdater
             {
                 if (rule.AccessControlType != AccessControlType.Allow) continue;
                 var sid = (SecurityIdentifier)rule.IdentityReference;
-                if (sid == adminSid || sid == systemSid || sid == trustedInstallerSid) continue;
+                if (IsTrustedAdminSid(sid)) continue;
                 if ((rule.FileSystemRights & dangerousWrite) != 0)
                     return false;
             }
             return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool IsFileTrustedAdminOwned(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return false;
+            var fi = new FileInfo(path);
+            if ((fi.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+            var owner = fi.GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+            return IsTrustedAdminSid(owner);
         }
         catch
         {
@@ -152,7 +232,7 @@ public static class CoreUpdater
 
         try
         {
-            if (File.Exists(local) && new FileInfo(local).Length >= MinXrayBytes)
+            if (File.Exists(local) && new FileInfo(local).Length >= MinXrayBytes && IsFileTrustedAdminOwned(local))
             {
                 var meta = LoadMeta();
                 if (!VerifyFileSha256(local, meta.XrayExeSha256))
@@ -186,7 +266,7 @@ public static class CoreUpdater
 
         try
         {
-            if (File.Exists(local) && new FileInfo(local).Length >= MinTunBytes)
+            if (File.Exists(local) && new FileInfo(local).Length >= MinTunBytes && IsFileTrustedAdminOwned(local))
             {
                 var meta = LoadMeta();
                 if (!VerifyFileSha256(local, meta.Tun2SocksExeSha256))
@@ -556,9 +636,11 @@ public static class CoreUpdater
         catch { return "unknown"; }
     }
 
+    private static readonly char[] SemVerSeparators = ['-', ' '];
+
     private static Version? ParseSemVer(string raw)
     {
-        var clean = raw.Trim().TrimStart('v', 'V').Split('-', ' ')[0];
+        var clean = raw.Trim().TrimStart('v', 'V').Split(SemVerSeparators)[0];
         return Version.TryParse(clean, out var v) ? v : null;
     }
 

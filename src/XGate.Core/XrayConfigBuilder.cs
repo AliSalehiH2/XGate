@@ -7,9 +7,14 @@ public static class XrayConfigBuilder
 {
     public const int LocalSocksPort = 20808;
 
-    public static string BuildJson(ServerNode node, VpnRouteMode routeMode, int socksPort = LocalSocksPort, string? physicalInterfaceAlias = null)
+    public static string BuildJson(
+        ServerNode node,
+        VpnRouteMode routeMode,
+        int socksPort = LocalSocksPort,
+        string? physicalInterfaceAlias = null,
+        string? resolvedServerIp = null)
     {
-        var proxyOutbound = BuildProxyOutbound(node, physicalInterfaceAlias);
+        var proxyOutbound = BuildProxyOutbound(node, physicalInterfaceAlias, resolvedServerIp);
 
         var directSockOpt = new JsonObject { ["domainStrategy"] = "UseIPv4" };
         if (!string.IsNullOrWhiteSpace(physicalInterfaceAlias))
@@ -241,8 +246,12 @@ public static class XrayConfigBuilder
         return root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
     }
 
-    private static JsonObject BuildProxyOutbound(ServerNode node, string? physicalInterfaceAlias)
+    private static JsonObject BuildProxyOutbound(ServerNode node, string? physicalInterfaceAlias, string? resolvedServerIp)
     {
+        // When resolvedServerIp is supplied, pin outbound dial address to that exact IPv4 so Xray's own DNS
+        // never drifts to a different CDN IP than the /32 bypass route & Kill Switch allowlist!
+        // SNI (serverName) and HTTP Host headers still use node.Sni / node.WsHost / node.Host unchanged.
+        var dialAddress = !string.IsNullOrWhiteSpace(resolvedServerIp) ? resolvedServerIp : node.Host;
         var ob = new JsonObject { ["tag"] = "proxy" };
 
         switch (node.Protocol)
@@ -252,7 +261,7 @@ public static class XrayConfigBuilder
                 ob["protocol"] = "vless";
                 var settings = new JsonObject
                 {
-                    ["address"] = node.Host,
+                    ["address"] = dialAddress,
                     ["port"] = node.Port,
                     ["id"] = node.UuidOrPassword,
                     ["encryption"] = string.IsNullOrWhiteSpace(node.Encryption) ? "none" : node.Encryption
@@ -272,7 +281,7 @@ public static class XrayConfigBuilder
                 ob["protocol"] = "shadowsocks";
                 ob["settings"] = new JsonObject
                 {
-                    ["address"] = node.Host,
+                    ["address"] = dialAddress,
                     ["port"] = node.Port,
                     ["method"] = node.SsMethod,
                     ["password"] = node.UuidOrPassword
@@ -284,7 +293,7 @@ public static class XrayConfigBuilder
                 ob["protocol"] = "trojan";
                 ob["settings"] = new JsonObject
                 {
-                    ["address"] = node.Host,
+                    ["address"] = dialAddress,
                     ["port"] = node.Port,
                     ["password"] = node.UuidOrPassword
                 };
@@ -295,7 +304,7 @@ public static class XrayConfigBuilder
                 ob["protocol"] = "vmess";
                 ob["settings"] = new JsonObject
                 {
-                    ["address"] = node.Host,
+                    ["address"] = dialAddress,
                     ["port"] = node.Port,
                     ["id"] = node.UuidOrPassword,
                     ["alterId"] = node.AlterId,

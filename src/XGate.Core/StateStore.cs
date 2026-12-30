@@ -33,11 +33,13 @@ public static class StateStore
         }
     }
 
+    private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
+
     public static void Save(AppState state, string? path = null)
     {
         var target = path ?? StatePath;
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        var json = JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true });
+        var json = JsonSerializer.Serialize(state, IndentedJson);
         var protectedPayload = DpapiProtector.ProtectString(json);
         var tmp = target + ".tmp";
         File.WriteAllText(tmp, protectedPayload);

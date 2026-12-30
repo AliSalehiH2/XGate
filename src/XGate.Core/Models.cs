@@ -37,7 +37,7 @@ public sealed class ServerNode
     public string UuidOrPassword { get; set; } = "";
     public string Encryption { get; set; } = "none";
     public string Flow { get; set; } = "";
-    public int AlterId { get; set; } = 0;
+    public int AlterId { get; set; }
 
     // Shadowsocks credentials
     public string SsMethod { get; set; } = "";
@@ -55,7 +55,7 @@ public sealed class ServerNode
     public string WsHost { get; set; } = "";
     public string WsPath { get; set; } = "/";
     public string GrpcServiceName { get; set; } = "";
-    public bool AllowInsecure { get; set; } = false;
+    public bool AllowInsecure { get; set; }
     public string PinnedPeerCertSha256 { get; set; } = "";
     public string VerifyPeerCertByName { get; set; } = "";
 

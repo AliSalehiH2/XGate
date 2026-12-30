@@ -755,7 +755,8 @@ public partial class MainWindow : Window
         {
             // Run ENTIRE engine connect pipeline off the UI thread so Shamsa animation & clicks stay locked at 60-144 FPS!
             var routeMode = _state.RouteMode;
-            await Task.Run(() => _engine.ConnectAsync(node, routeMode, enforceCleanNetwork: true));
+            var configuredHosts = AllNodes().Select(n => n.Host).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            await Task.Run(() => _engine.ConnectAsync(node, routeMode, enforceCleanNetwork: true, extraAllowedHosts: configuredHosts));
             _isConnecting = false;
             SetOrbVisualState("connected");
             HeroTitleText.Text = "VPN Connected";

@@ -122,12 +122,17 @@ AssertThrows<InvalidOperationException>(
     () => XrayConfigBuilder.BuildJson(ssPluginNode!, VpnRouteMode.GlobalTrueVpn, 20899),
     "Shadowsocks node with unsupported SIP003 plugin fails explicitly with clear error");
 
-var huJson = XrayConfigBuilder.BuildJson(huNode!, VpnRouteMode.GlobalTrueVpn, 20899, "Ethernet");
+var huJson = XrayConfigBuilder.BuildJson(huNode!, VpnRouteMode.GlobalTrueVpn, 20899, "Ethernet", resolvedServerIp: "198.51.100.42");
 using (var doc = JsonDocument.Parse(huJson))
 {
-    var ss = doc.RootElement.GetProperty("outbounds")[0].GetProperty("streamSettings");
+    var ob0 = doc.RootElement.GetProperty("outbounds")[0];
+    Assert(ob0.GetProperty("settings").GetProperty("address").GetString() == "198.51.100.42",
+        "resolvedServerIp pins outbound dial address (prevents CDN DNS drift vs Kill Switch)");
+    var ss = ob0.GetProperty("streamSettings");
     Assert(!ss.GetProperty("tlsSettings").TryGetProperty("allowInsecure", out _),
         "allowInsecure=1 node omits deprecated allowInsecure key (Xray 26+ compatible)");
+    Assert(ss.GetProperty("tlsSettings").GetProperty("serverName").GetString() == "cdn.example.com",
+        "SNI preserved when outbound address is pinned to resolved IP");
     Assert(ss.GetProperty("tlsSettings").GetProperty("pinnedPeerCertSha256").GetString() == "abcdef",
         "pinnedPeerCertSha256 emitted in tlsSettings");
     Assert(ss.GetProperty("tlsSettings").GetProperty("verifyPeerCertByName").GetString() == "cdn.example.com",
@@ -247,8 +252,10 @@ Console.WriteLine("\n=== 4. Watchdog Auto-Reconnect Retry State Machine ===");
 
 Console.WriteLine("\n=== 5. Kill Switch IPv4 Range Exclusion ===");
 {
-    var srv = IPAddress.Parse("198.51.100.10");
-    var ranges = WindowsNetworkCleaner.BuildPublicRangesExcluding(srv);
+    var srv1 = IPAddress.Parse("198.51.100.10");
+    var srv2 = IPAddress.Parse("198.51.100.12");
+    var srv3 = IPAddress.Parse("203.0.113.5");
+    var ranges = WindowsNetworkCleaner.BuildPublicRangesExcluding([srv1, srv2, srv3]);
     bool InRanges(string ipStr)
     {
         var b = IPAddress.Parse(ipStr).GetAddressBytes();
@@ -264,10 +271,11 @@ Console.WriteLine("\n=== 5. Kill Switch IPv4 Range Exclusion ===");
         }
         return false;
     }
-    Assert(!InRanges("198.51.100.10"), "Kill switch range excludes VPN server IP");
+    Assert(!InRanges("198.51.100.10") && !InRanges("198.51.100.12") && !InRanges("203.0.113.5"),
+        "Kill switch multi-IP range excludes all allowed VPN server & ping endpoints");
     Assert(!InRanges("127.0.0.1") && !InRanges("192.168.1.1") && !InRanges("10.0.0.1"),
         "Kill switch range excludes loopback and RFC1918 LAN");
-    Assert(InRanges("198.51.100.9") && InRanges("198.51.100.11") && InRanges("1.1.1.1"),
+    Assert(InRanges("198.51.100.9") && InRanges("198.51.100.11") && InRanges("198.51.100.13") && InRanges("1.1.1.1"),
         "Kill switch range blocks neighboring & public IPs outside tunnel");
 }
 
@@ -331,21 +339,32 @@ Console.WriteLine("\n=== 7. DPAPI Encrypted StateStore & Network Backup Round-Tr
         Assert(legacy.SubscriptionUrl == "https://example.com/legacy" && legacy.RouteMode == VpnRouteMode.BypassIran,
             "Legacy plaintext state.json remains readable");
 
-        // Backup serialization
+        // Backup serialization (including binary WinINet/WinHTTP blobs & Teredo/ISATAP/6to4 states)
         var bak = new WindowsNetworkBackup
         {
             CapturedUnix = 123456,
             ProxyModified = true,
             Ipv6BindingAlias = "Ethernet",
-            Ipv6WasEnabled = true
+            Ipv6WasEnabled = true,
+            TeredoOriginalState = "client",
+            IsatapOriginalState = "default",
+            SixToFourOriginalState = "default"
         };
         bak.HkcuValues[@"Software\Test|ProxyEnable"] = new RegistryValueBackup { Existed = true, Kind = "DWord", DwordValue = 1 };
+        bak.HkcuValues[@"Software\Test\Connections|DefaultConnectionSettings"] = new RegistryValueBackup
+        {
+            Existed = true,
+            Kind = "Binary",
+            Base64BinaryValue = Convert.ToBase64String([0x46, 0x00, 0x00, 0x00, 0x03])
+        };
         bak.HklmValues[@"SOFTWARE\Policies\Google\Chrome|QuicAllowed"] = new RegistryValueBackup { Existed = false };
         WindowsNetworkCleaner.SaveBackup(bak, tmpBackup);
         var bak2 = WindowsNetworkCleaner.LoadOrCreateBackup(tmpBackup);
         Assert(bak2.ProxyModified && bak2.HkcuValues[@"Software\Test|ProxyEnable"].DwordValue == 1 &&
+               bak2.HkcuValues[@"Software\Test\Connections|DefaultConnectionSettings"].Base64BinaryValue != null &&
+               bak2.TeredoOriginalState == "client" && bak2.IsatapOriginalState == "default" && bak2.SixToFourOriginalState == "default" &&
                !bak2.HklmValues[@"SOFTWARE\Policies\Google\Chrome|QuicAllowed"].Existed,
-            "WindowsNetworkBackup preserves exact pre-existing values & non-existent markers");
+            "WindowsNetworkBackup preserves exact DWORD, Binary (DefaultConnectionSettings/WinHTTP), Teredo/ISATAP/6to4 & non-existent markers");
     }
     finally
     {

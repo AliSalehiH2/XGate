@@ -17,7 +17,7 @@ public static class IranRouteManager
         "XGate", "ir-routes.txt");
 
     private static readonly List<(uint Network, byte Prefix, uint Gateway, int IfIndex)> ActiveRoutes = [];
-    private static readonly object Sync = new();
+    private static readonly Lock Sync = new();
 
     public static int ActiveCount
     {

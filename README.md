@@ -57,4 +57,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_release.ps1 
 - **[@AliSalehiH2](https://github.com/AliSalehiH2)** — Creator & Maintainer
 
 ## License
-MIT License — see [LICENSE](LICENSE).
+MIT License — see [LICENSE](LICENSE) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for bundled third-party components.
