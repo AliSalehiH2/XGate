@@ -8,6 +8,14 @@ True OS-level Windows VPN client built on **Xray-core**, **tun2socks**, and **Wi
 > Android companion app: **[XGate-Android](https://github.com/AliSalehiH2/XGate-Android)**  
 > **Global Open-Source Edition:** Contains no built-in servers or personal endpoints. Bring your own subscription link or node URI, and updates come directly from GitHub Releases over standard verified HTTPS.
 
+## Screenshots
+
+![XGate Windows Dashboard](docs/screenshots/windows-home.png)
+
+![XGate Windows Connecting Animation](docs/screenshots/windows-connecting.png)
+
+*Screenshots use placeholder addresses (`0.0.0.0` / `example.com`).*
+
 ## Features
 - **True Wintun TUN mode:** OS-level routing independent of WinINet/WinHTTP/proxy env vars (auto-cleans stale Windows proxies).
 - **Kernel Bypass IR:** Installs non-persistent Win32 `CreateIpForwardEntry2` routes for `geoip:ir` so domestic traffic (including multi-stream downloads) exits your NIC directly at MTU 1500.
