@@ -1,0 +1,1293 @@
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+using System.Security.Principal;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Threading;
+using XGate.Core;
+using WinForms = System.Windows.Forms;
+
+namespace XGate.App;
+
+public sealed class ExtraSubViewModel
+{
+    public string Url { get; init; } = "";
+    public int NodeCount { get; init; }
+    public string DisplayText => $"{Url}  ({NodeCount} nodes)";
+}
+
+public sealed class DiagnosticItemViewModel
+{
+    private static SolidColorBrush Freeze(byte a, byte r, byte g, byte b)
+    {
+        var br = new SolidColorBrush(System.Windows.Media.Color.FromArgb(a, r, g, b));
+        br.Freeze();
+        return br;
+    }
+    private static readonly SolidColorBrush BgPass = Freeze(36, 16, 185, 129);
+    private static readonly SolidColorBrush FgPass = Freeze(255, 110, 231, 183);
+    private static readonly SolidColorBrush BrPass = Freeze(40, 16, 185, 129);
+    private static readonly SolidColorBrush BgWarn = Freeze(40, 245, 158, 11);
+    private static readonly SolidColorBrush FgWarn = Freeze(255, 252, 211, 77);
+    private static readonly SolidColorBrush BrWarn = Freeze(72, 245, 158, 11);
+    private static readonly SolidColorBrush BgFail = Freeze(44, 239, 68, 68);
+    private static readonly SolidColorBrush FgFail = Freeze(255, 252, 165, 165);
+    private static readonly SolidColorBrush BrFail = Freeze(88, 239, 68, 68);
+
+    public DiagnosticItem Item { get; init; } = new();
+    public string Id => Item.Id;
+    public string Title => Item.Title;
+    public string Detail => Item.Detail;
+    public string BadgeText => Item.BadgeText;
+    public string FixLabel => Item.FixLabel;
+    public Visibility FixVisibility => Item.CanFix && Item.FixAsync != null &&
+        (Item.Severity != DiagnosticSeverity.Pass || Item.Id is "quic" or "webrtc" or "dnsleak" or "cores")
+        ? Visibility.Visible : Visibility.Collapsed;
+
+    public System.Windows.Media.Brush BadgeBg => Item.Severity switch
+    {
+        DiagnosticSeverity.Fail => BgFail,
+        DiagnosticSeverity.Warn => BgWarn,
+        _ => BgPass
+    };
+    public System.Windows.Media.Brush BadgeFg => Item.Severity switch
+    {
+        DiagnosticSeverity.Fail => FgFail,
+        DiagnosticSeverity.Warn => FgWarn,
+        _ => FgPass
+    };
+    public System.Windows.Media.Brush BorderBrush => Item.Severity switch
+    {
+        DiagnosticSeverity.Fail => BrFail,
+        DiagnosticSeverity.Warn => BrWarn,
+        _ => BrPass
+    };
+}
+
+public sealed class ServerCardViewModel : INotifyPropertyChanged
+{
+    private static SolidColorBrush Freeze(byte a, byte r, byte g, byte b)
+    {
+        var br = new SolidColorBrush(System.Windows.Media.Color.FromArgb(a, r, g, b));
+        br.Freeze();
+        return br;
+    }
+    private static readonly SolidColorBrush BrExtraBg = Freeze(40, 99, 102, 241);
+    private static readonly SolidColorBrush BrLinkBg = Freeze(40, 245, 158, 11);
+    private static readonly SolidColorBrush BrMainBg = Freeze(36, 16, 185, 129);
+    private static readonly SolidColorBrush BrExtraFg = Freeze(255, 165, 180, 252);
+    private static readonly SolidColorBrush BrLinkFg = Freeze(255, 252, 211, 77);
+    private static readonly SolidColorBrush BrMainFg = Freeze(255, 110, 231, 183);
+    private static readonly SolidColorBrush BrMuted = Freeze(255, 100, 106, 120);
+    private static readonly SolidColorBrush BrRed = Freeze(255, 239, 68, 68);
+    private static readonly SolidColorBrush BrGreen = Freeze(255, 56, 204, 146);
+    private static readonly SolidColorBrush BrAmber = Freeze(255, 245, 158, 11);
+    private static readonly SolidColorBrush BrCardSel = Freeze(255, 24, 34, 34);
+    private static readonly SolidColorBrush BrCardIdle = Freeze(255, 15, 17, 23);
+    private static readonly SolidColorBrush BrBorderSel = Freeze(72, 16, 168, 110);
+    private static readonly SolidColorBrush BrBorderIdle = Freeze(22, 255, 255, 255);
+    private static readonly SolidColorBrush BrClear = Freeze(0, 0, 0, 0);
+
+    public ServerNode Node { get; init; } = new();
+    public string SourceTag { get; init; } = "MAIN";
+    public bool IsCustom { get; init; }
+
+    public Visibility DeleteVisibility => IsCustom ? Visibility.Visible : Visibility.Collapsed;
+
+    public System.Windows.Media.Brush SourceBg => SourceTag switch
+    {
+        "EXTRA" => BrExtraBg,
+        "LINK" => BrLinkBg,
+        _ => BrMainBg
+    };
+
+    public System.Windows.Media.Brush SourceFg => SourceTag switch
+    {
+        "EXTRA" => BrExtraFg,
+        "LINK" => BrLinkFg,
+        _ => BrMainFg
+    };
+
+    private bool _isSelected;
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set
+        {
+            if (_isSelected == value) return;
+            _isSelected = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(CardBg));
+            OnPropertyChanged(nameof(CardBorder));
+            OnPropertyChanged(nameof(IndicatorBrush));
+        }
+    }
+
+    public string EndpointLine => $"{Node.Host}:{Node.Port}";
+    public string DetailLine => $"{Node.Host}:{Node.Port} · {Node.Network.ToUpperInvariant()} / {Node.Security.ToUpperInvariant()}";
+
+    public string PingText => Node.LatencyMs switch
+    {
+        null => "—",
+        <= 0 => "Timeout",
+        _ => $"{Node.LatencyMs} ms"
+    };
+
+    public System.Windows.Media.Brush PingBrush => Node.LatencyMs switch
+    {
+        null => BrMuted,
+        <= 0 => BrRed,
+        <= 800 => BrGreen,
+        <= 2000 => BrAmber,
+        _ => BrRed
+    };
+
+    public System.Windows.Media.Brush CardBg => _isSelected ? BrCardSel : BrCardIdle;
+    public System.Windows.Media.Brush CardBorder => _isSelected ? BrBorderSel : BrBorderIdle;
+    public System.Windows.Media.Brush IndicatorBrush => _isSelected ? BrGreen : BrClear;
+
+    public void NotifyPingChanged()
+    {
+        OnPropertyChanged(nameof(PingText));
+        OnPropertyChanged(nameof(PingBrush));
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    private void OnPropertyChanged([CallerMemberName] string? n = null)
+        => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(n));
+}
+
+public partial class MainWindow : Window
+{
+    private readonly TrueVpnEngine _engine = new();
+    private readonly DispatcherTimer _pollTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly Queue<double> _sparkSamples = new(Enumerable.Repeat(0.0, 48));
+
+    private AppState _state = new();
+    private List<ServerCardViewModel> _cards = [];
+    private WinForms.NotifyIcon? _trayIcon;
+    private bool _reallyExiting;
+    private bool _isConnecting;
+    private bool _isDisconnecting;
+    private bool _pulseRunning;
+    private bool _connectingAnimRunning;
+    private bool _lastSparkZero;
+    private bool _isAdmin;
+    private WindowsUpdateManifest? _pendingUpdate;
+    private bool _isUpdating;
+    private int _cleaningInFlight;
+    private int _tickCounter;
+    private string _lastLogSnapshot = "";
+    private DiagnosticReport? _lastDiagReport;
+    private bool _diagBusy;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        NativeWindowHelper.ApplyDarkChrome(this);
+
+        _isAdmin = WindowsNetworkCleaner.IsAdministrator();
+        if (_isAdmin)
+        {
+            // Force clean Windows network on Admin startup so stale WinINet/PAC/Proxy env vars never interfere
+            _engine.ForceCleanWindowsNetwork(clearEnvVars: true);
+        }
+        else
+        {
+            AdminStateText.Text = "Not Administrator";
+            AdminDot.Fill = (System.Windows.Media.Brush)FindResource("StatusAmber");
+            CleanNetStatusText.Text = "Run as Admin for True VPN";
+        }
+
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => _engine.Dispose();
+
+        InitTrayIcon();
+        LoadSavedState();
+
+        _pollTimer.Tick += (_, _) => PollStatsTick();
+        _pollTimer.Start();
+        _engine.StatusChanged += note => Dispatcher.BeginInvoke(() =>
+        {
+            HeaderStatusText.Text = note;
+            if (_isConnecting || _isDisconnecting)
+                HeroSubtitleText.Text = note;
+        });
+        Loaded += (_, _) =>
+        {
+            NavBtn_Click(NavHomeBtn, new RoutedEventArgs());
+            RedrawSparkline();
+            AppVersionText.Text = $"v{UpdateChecker.CurrentVersion}";
+            RefreshCoreGeoBadge();
+            _ = AutoCheckUpdatesSilentlyAsync();
+        };
+    }
+
+    private void MinimizeBtn_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+    private void MaximizeBtn_Click(object sender, RoutedEventArgs e) =>
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+    private void CloseBtn_Click(object sender, RoutedEventArgs e) => Close();
+
+    private void Window_StateChanged(object? sender, EventArgs e)
+    {
+        RootFrameGrid.Margin = WindowState == WindowState.Maximized ? new Thickness(7) : new Thickness(0);
+    }
+
+    private void InitTrayIcon()
+    {
+        System.Drawing.Icon trayIco = System.Drawing.SystemIcons.Shield;
+        try
+        {
+            var streamInfo = System.Windows.Application.GetResourceStream(new Uri("pack://application:,,,/Assets/xgate.ico"));
+            if (streamInfo != null) trayIco = new System.Drawing.Icon(streamInfo.Stream);
+        }
+        catch { }
+
+        var menu = new WinForms.ContextMenuStrip();
+        menu.Items.Add("Open XGate", null, (_, _) => Dispatcher.Invoke(ShowFromTray));
+        menu.Items.Add("Disconnect", null, (_, _) => Dispatcher.Invoke(async () => await DisconnectAsync()));
+        menu.Items.Add(new WinForms.ToolStripSeparator());
+        menu.Items.Add("Exit App", null, (_, _) =>
+        {
+            _reallyExiting = true;
+            _trayIcon!.Visible = false;
+            _engine.Dispose();
+            System.Windows.Application.Current.Shutdown();
+        });
+
+        _trayIcon = new WinForms.NotifyIcon
+        {
+            Text = "XGate True VPN",
+            Icon = trayIco,
+            Visible = true,
+            ContextMenuStrip = menu
+        };
+        _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(ShowFromTray);
+    }
+
+    private void ShowFromTray()
+    {
+        Show();
+        WindowState = WindowState.Normal;
+        Activate();
+    }
+
+    private void Window_Closing(object sender, CancelEventArgs e)
+    {
+        if (!_reallyExiting)
+        {
+            e.Cancel = true;
+            Hide();
+        }
+        else
+        {
+            _trayIcon?.Dispose();
+            _engine.Dispose();
+        }
+    }
+
+    private void LoadSavedState()
+    {
+        _state = StateStore.Load();
+        SubUrlBox.Text = _state.SubscriptionUrl;
+        RouteBypassIranRadio.IsChecked = _state.RouteMode == VpnRouteMode.BypassIran;
+        RouteStrictRadio.IsChecked = _state.RouteMode == VpnRouteMode.StrictAntiLeak;
+        RouteGlobalRadio.IsChecked = _state.RouteMode == VpnRouteMode.GlobalTrueVpn;
+        UpdateRouteDetailText();
+        UpdateUsageBanner();
+        RebuildServerCards();
+    }
+
+    private void UpdateUsageBanner()
+    {
+        if (_state.Subscription == null)
+        {
+            SubUsageText.Text = "No subscription synced";
+            return;
+        }
+        var sub = _state.Subscription;
+        double usedGb = (sub.UploadBytes + sub.DownloadBytes) / 1_073_741_824.0;
+        string quota = sub.TotalBytes > 0 ? $" / {sub.TotalBytes / 1_073_741_824.0:F0} GB" : "";
+        string exp = "";
+        if (sub.ExpireUnix > 0)
+        {
+            var days = (int)Math.Ceiling((DateTimeOffset.FromUnixTimeSeconds(sub.ExpireUnix) - DateTimeOffset.UtcNow).TotalDays);
+            exp = days >= 0 ? $" · {days}d left" : " · Expired";
+        }
+        SubUsageText.Text = $"{usedGb:F1} GB{quota}{exp}";
+    }
+
+    private List<ServerNode> AllNodes()
+    {
+        return BuildMergedNodes().Select(x => x.Node).ToList();
+    }
+
+    private List<(ServerNode Node, string SourceTag, bool IsCustom)> BuildMergedNodes()
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var list = new List<(ServerNode Node, string SourceTag, bool IsCustom)>();
+
+        if (_state.Subscription != null)
+        {
+            foreach (var n in _state.Subscription.Nodes)
+            {
+                if (seen.Add(n.Id)) list.Add((n, "MAIN", false));
+            }
+        }
+        if (_state.ExtraSubscriptions != null)
+        {
+            foreach (var sub in _state.ExtraSubscriptions)
+            {
+                foreach (var n in sub.Nodes)
+                {
+                    if (seen.Add(n.Id)) list.Add((n, "EXTRA", false));
+                }
+            }
+        }
+        if (_state.CustomNodes != null)
+        {
+            foreach (var n in _state.CustomNodes)
+            {
+                if (seen.Add(n.Id)) list.Add((n, "LINK", true));
+            }
+        }
+        return list;
+    }
+
+    private void RebuildServerCards()
+    {
+        var merged = BuildMergedNodes();
+        if (string.IsNullOrWhiteSpace(_state.SelectedNodeId) && merged.Count > 0)
+            _state.SelectedNodeId = merged[0].Node.Id;
+
+        _cards = merged.Select(m => new ServerCardViewModel
+        {
+            Node = m.Node,
+            SourceTag = m.SourceTag,
+            IsCustom = m.IsCustom,
+            IsSelected = m.Node.Id == _state.SelectedNodeId
+        }).ToList();
+
+        HomeServersList.ItemsSource = _cards;
+        FullServersList.ItemsSource = _cards;
+        ExtraSubsList.ItemsSource = (_state.ExtraSubscriptions ?? [])
+            .Select(s => new ExtraSubViewModel { Url = s.Url, NodeCount = s.Nodes.Count })
+            .ToList();
+        AllNodesHeaderLabel.Text = $"ALL AVAILABLE NODES ({_cards.Count})";
+        UpdateHeroIdleSubtitle();
+    }
+
+    private ServerNode? GetSelectedNode()
+    {
+        var all = AllNodes();
+        return all.FirstOrDefault(n => n.Id == _state.SelectedNodeId) ?? all.FirstOrDefault();
+    }
+
+    private void UpdateHeroIdleSubtitle()
+    {
+        if (_engine.IsConnected || _isConnecting) return;
+        var sel = GetSelectedNode();
+        HeroSubtitleText.Text = sel != null
+            ? $"{sel.Name} · {sel.ProtocolBadge} ({sel.Host}:{sel.Port})"
+            : "Paste your subscription link on the right to begin";
+    }
+
+    private void NavBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button b || b.Tag is not string tag) return;
+        HomePage.Visibility = tag == "Home" ? Visibility.Visible : Visibility.Collapsed;
+        ServersPage.Visibility = tag == "Servers" ? Visibility.Visible : Visibility.Collapsed;
+        LogsPage.Visibility = tag == "Logs" ? Visibility.Visible : Visibility.Collapsed;
+
+        var activeBg = new SolidColorBrush(System.Windows.Media.Color.FromRgb(22, 28, 30));
+        var activeBorder = new SolidColorBrush(System.Windows.Media.Color.FromArgb(56, 16, 168, 110));
+        var clearBg = System.Windows.Media.Brushes.Transparent;
+        var clearBorder = System.Windows.Media.Brushes.Transparent;
+        var primary = (System.Windows.Media.Brush)FindResource("TextPrimary");
+        var secondary = (System.Windows.Media.Brush)FindResource("TextSecondary");
+
+        void StyleNav(System.Windows.Controls.Button btn, bool active)
+        {
+            btn.Background = active ? activeBg : clearBg;
+            btn.BorderBrush = active ? activeBorder : clearBorder;
+            btn.Foreground = active ? primary : secondary;
+        }
+        StyleNav(NavHomeBtn, tag == "Home");
+        StyleNav(NavServersBtn, tag == "Servers");
+        StyleNav(NavLogsBtn, tag == "Logs");
+    }
+
+    private async void SyncSubBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var url = SubUrlBox.Text.Trim();
+        _state.ExtraSubscriptions ??= [];
+        if (string.IsNullOrWhiteSpace(url) && _state.ExtraSubscriptions.Count == 0)
+        {
+            System.Windows.MessageBox.Show("Paste your subscription URL first (or add an extra source in Servers & Import).", "Subscription Required", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        SyncSubBtn.IsEnabled = false;
+        SyncSubBtn.Content = "Syncing...";
+        var errors = new List<string>();
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(url))
+            {
+                try
+                {
+                    var info = await SubscriptionParser.FetchAndParseAsync(url);
+                    _state.SubscriptionUrl = url;
+                    _state.Subscription = info;
+                }
+                catch (Exception ex)
+                {
+                    errors.Add($"Main sub: {ex.Message}");
+                }
+            }
+
+            for (int i = 0; i < _state.ExtraSubscriptions.Count; i++)
+            {
+                var exUrl = _state.ExtraSubscriptions[i].Url;
+                try
+                {
+                    var exInfo = await SubscriptionParser.FetchAndParseAsync(exUrl);
+                    _state.ExtraSubscriptions[i] = exInfo;
+                }
+                catch (Exception ex)
+                {
+                    errors.Add($"{exUrl}: {ex.Message}");
+                }
+            }
+
+            var all = AllNodes();
+            if (all.Count > 0 && (string.IsNullOrWhiteSpace(_state.SelectedNodeId) || all.All(n => n.Id != _state.SelectedNodeId)))
+                _state.SelectedNodeId = all[0].Id;
+
+            StateStore.Save(_state);
+            UpdateUsageBanner();
+            RebuildServerCards();
+
+            if (errors.Count > 0)
+            {
+                System.Windows.MessageBox.Show("Some sources failed to sync:\n\n" + string.Join("\n", errors), "Sync Warning", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            else if (all.Count > 0 && all.Count <= 12)
+            {
+                await RunLatencyBenchmarkAsync();
+            }
+        }
+        finally
+        {
+            SyncSubBtn.IsEnabled = true;
+            SyncSubBtn.Content = "Sync";
+        }
+    }
+
+    private async void ImportSingleBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var raw = ImportSingleBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(raw)) return;
+
+        _state.ExtraSubscriptions ??= [];
+        _state.CustomNodes ??= [];
+
+        // Split lines to support pasting multiple subscription URLs or node URIs at once
+        var lines = raw.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var urlLines = lines.Where(l => l.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || l.StartsWith("https://", StringComparison.OrdinalIgnoreCase)).ToList();
+
+        if (urlLines.Count > 0)
+        {
+            ImportSingleBtn.IsEnabled = false;
+            ImportSingleBtn.Content = "Adding...";
+            int addedSubs = 0;
+            int totalNodes = 0;
+            var errs = new List<string>();
+            try
+            {
+                foreach (var u in urlLines)
+                {
+                    try
+                    {
+                        var info = await SubscriptionParser.FetchAndParseAsync(u);
+                        if (string.Equals(_state.SubscriptionUrl.Trim(), u.Trim(), StringComparison.OrdinalIgnoreCase))
+                        {
+                            _state.Subscription = info;
+                        }
+                        else
+                        {
+                            _state.ExtraSubscriptions.RemoveAll(s => string.Equals(s.Url.Trim(), u.Trim(), StringComparison.OrdinalIgnoreCase));
+                            _state.ExtraSubscriptions.Add(info);
+                        }
+                        addedSubs++;
+                        totalNodes += info.Nodes.Count;
+                    }
+                    catch (Exception ex)
+                    {
+                        errs.Add($"{u}: {ex.Message}");
+                    }
+                }
+                StateStore.Save(_state);
+                ImportSingleBox.Clear();
+                RebuildServerCards();
+                if (errs.Count > 0)
+                    System.Windows.MessageBox.Show($"Added {addedSubs} subscription(s) ({totalNodes} nodes).\n\nErrors:\n" + string.Join("\n", errs), "Partial Import", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            finally
+            {
+                ImportSingleBtn.IsEnabled = true;
+                ImportSingleBtn.Content = "+ Add";
+            }
+            return;
+        }
+
+        // Otherwise parse as single, multi-line, or base64-encoded node URI(s)
+        var parsed = SubscriptionParser.ParseSubscriptionText(raw);
+        if (parsed.Count == 0)
+        {
+            System.Windows.MessageBox.Show("Unsupported or malformed input. Paste an http(s):// subscription URL OR vless://, ss://, trojan://, or vmess:// link(s).", "Import Error", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        foreach (var node in parsed)
+        {
+            _state.CustomNodes.RemoveAll(n => n.Id == node.Id);
+            _state.CustomNodes.Add(node);
+        }
+        _state.SelectedNodeId = parsed[0].Id;
+        StateStore.Save(_state);
+        ImportSingleBox.Clear();
+        RebuildServerCards();
+    }
+
+    private void RemoveExtraSubBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string url) return;
+        _state.ExtraSubscriptions?.RemoveAll(s => string.Equals(s.Url, url, StringComparison.OrdinalIgnoreCase));
+        StateStore.Save(_state);
+        RebuildServerCards();
+    }
+
+    private void RemoveCustomNodeBtn_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string id) return;
+        _state.CustomNodes?.RemoveAll(n => n.Id == id);
+        if (_state.SelectedNodeId == id) _state.SelectedNodeId = AllNodes().FirstOrDefault()?.Id;
+        StateStore.Save(_state);
+        RebuildServerCards();
+    }
+
+    private async void ServerCard_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (_isConnecting || _isDisconnecting) return;
+        if (sender is not FrameworkElement el || el.Tag is not string id) return;
+        _state.SelectedNodeId = id;
+        StateStore.Save(_state);
+        foreach (var c in _cards) c.IsSelected = c.Node.Id == id;
+
+        var node = GetSelectedNode();
+        if (node == null) return;
+
+        if (_engine.IsConnected && _engine.ActiveNode?.Id == id)
+            await DisconnectAsync();
+        else
+            await ConnectNodeAsync(node);
+    }
+
+    private async void HeroOrb_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (_isConnecting || _isDisconnecting) return;
+        if (_engine.IsConnected)
+        {
+            await DisconnectAsync();
+            return;
+        }
+        var node = GetSelectedNode();
+        if (node == null)
+        {
+            System.Windows.MessageBox.Show("Sync a subscription link or import a server first.", "No Server Selected", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        await ConnectNodeAsync(node);
+    }
+
+    private async void TestAllBtn_Click(object sender, RoutedEventArgs e) => await RunLatencyBenchmarkAsync();
+
+    private async void AutoBestBtn_Click(object sender, RoutedEventArgs e)
+    {
+        await RunLatencyBenchmarkAsync();
+        var best = AllNodes().Where(n => n.LatencyMs is > 0).OrderBy(n => n.LatencyMs).FirstOrDefault();
+        if (best != null)
+        {
+            _state.SelectedNodeId = best.Id;
+            StateStore.Save(_state);
+            foreach (var c in _cards) c.IsSelected = c.Node.Id == best.Id;
+            UpdateHeroIdleSubtitle();
+            await ConnectNodeAsync(best);
+        }
+        else
+        {
+            System.Windows.MessageBox.Show("None of the servers responded to the real Xray delay test.", "No Reachable Server", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private async Task RunLatencyBenchmarkAsync()
+    {
+        TestAllBtn.IsEnabled = false;
+        AutoBestBtn.IsEnabled = false;
+        TestAllBtn.Content = "Testing...";
+        try
+        {
+            string? physAlias = _engine.ActivePhysicalAlias;
+            if (string.IsNullOrWhiteSpace(physAlias))
+            {
+                try { physAlias = WindowsNetworkCleaner.GetBestPhysicalUplink(TrueVpnEngine.TunInterfaceName).Alias; } catch { }
+            }
+            var nodes = AllNodes();
+            await LatencyTester.BenchmarkAllAsync(nodes, _engine.AssetDir, physAlias);
+            foreach (var c in _cards) c.NotifyPingChanged();
+        }
+        finally
+        {
+            TestAllBtn.IsEnabled = true;
+            AutoBestBtn.IsEnabled = true;
+            TestAllBtn.Content = "Test Pings";
+        }
+    }
+
+    private async void RouteMode_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || RouteGlobalRadio == null || RouteBypassIranRadio == null || RouteStrictRadio == null) return;
+        _state.RouteMode = RouteStrictRadio.IsChecked == true ? VpnRouteMode.StrictAntiLeak
+                         : RouteBypassIranRadio.IsChecked == true ? VpnRouteMode.BypassIran
+                         : VpnRouteMode.GlobalTrueVpn;
+        StateStore.Save(_state);
+        UpdateRouteDetailText();
+        if (_engine.IsConnected && _engine.ActiveNode != null && !_isConnecting)
+        {
+            await ConnectNodeAsync(_engine.ActiveNode);
+        }
+    }
+
+    private void UpdateRouteDetailText()
+    {
+        if (RouteModeDetailLine1 == null || RouteModeDetailLine2 == null) return;
+        if (_state.RouteMode == VpnRouteMode.StrictAntiLeak)
+        {
+            RouteModeDetailLine1.Text = "STRICT ANTI-LEAK: WebRTC STUN + DoT + IPv6 BLOCKED";
+            RouteModeDetailLine2.Text = "DNS: DoH-only · SMHNR/LLMNR/Browser DoH locked";
+        }
+        else if (_state.RouteMode == VpnRouteMode.BypassIran)
+        {
+            RouteModeDetailLine1.Text = "Kernel Bypass IR (MTU 1500) · Meter: VPN";
+            RouteModeDetailLine2.Text = "DNS: DoH + direct IR DNS (anti-sinkhole)";
+        }
+        else
+        {
+            RouteModeDetailLine1.Text = "TUN: XGate-VPN · MTU 1280";
+            RouteModeDetailLine2.Text = "DNS: DoH 1.1.1.1 / 8.8.8.8 · QUIC off";
+        }
+    }
+
+    private async Task ConnectNodeAsync(ServerNode node)
+    {
+        if (!_isAdmin)
+        {
+            System.Windows.MessageBox.Show("Administrator rights are required to attach the Wintun VPN adapter and OS routing table. Right-click XGate and Run as Administrator.", "Administrator Required", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        _isConnecting = true;
+        HeroTriageBox.Visibility = Visibility.Collapsed;
+        SetOrbVisualState("connecting");
+        HeroTitleText.Text = "Connecting...";
+        HeroSubtitleText.Text = $"{node.Name} · Starting Xray & Wintun";
+        HeaderStatusText.Text = $"Connecting · {node.Name}";
+        HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("AccentIndigo");
+
+        try
+        {
+            // Run ENTIRE engine connect pipeline off the UI thread so Shamsa animation & clicks stay locked at 60-144 FPS!
+            var routeMode = _state.RouteMode;
+            await Task.Run(() => _engine.ConnectAsync(node, routeMode, enforceCleanNetwork: true));
+            _isConnecting = false;
+            SetOrbVisualState("connected");
+            HeroTitleText.Text = "VPN Connected";
+            var exitSuffix = !string.IsNullOrWhiteSpace(_engine.VerifiedExitIp)
+                ? $"Exit {_engine.VerifiedExitIp}"
+                : "True TUN Active";
+            HeroSubtitleText.Text = $"{node.Name} · {node.ProtocolBadge} · {exitSuffix}";
+            HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("StatusGreen");
+            HeaderStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextPrimary");
+            HeaderStatusText.Text = $"Connected · {node.Name} · {exitSuffix}";
+        }
+        catch (Exception ex)
+        {
+            _isConnecting = false;
+            SetOrbVisualState("idle");
+            HeroTitleText.Text = "Tap to Connect";
+            UpdateHeroIdleSubtitle();
+            HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("TextMuted");
+            HeaderStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextSecondary");
+            HeaderStatusText.Text = "Disconnected";
+            HeroTriageTitle.Text = "Checking whether it's your PC or the server...";
+            HeroTriageFa.Text = "در حال بررسی علت خطا...";
+            HeroTriageBox.Visibility = Visibility.Visible;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var v = await NetworkDoctor.RunQuickTriageAsync(_engine, node);
+                    await Dispatcher.InvokeAsync(() =>
+                    {
+                        HeroTriageTitle.Text = v.TitleEn;
+                        HeroTriageFa.Text = $"{v.TitleFa}\n{v.ActionFa}";
+                        HeroTriageTitle.Foreground = v.Kind == VerdictKind.ServerUnreachable
+                            ? (System.Windows.Media.Brush)FindResource("StatusRed")
+                            : (System.Windows.Media.Brush)FindResource("StatusAmber");
+                    });
+                }
+                catch
+                {
+                    await Dispatcher.InvokeAsync(() =>
+                    {
+                        HeroTriageTitle.Text = ex.Message;
+                        HeroTriageFa.Text = "روی Open Doctor & Fix بزنید تا مشکل دقیق پیدا و رفع شود.";
+                    });
+                }
+            });
+        }
+    }
+
+    private void OpenDoctorBtn_Click(object sender, RoutedEventArgs e)
+    {
+        NavBtn_Click(NavLogsBtn, new RoutedEventArgs());
+        _ = ExecuteDiagnosisAsync();
+    }
+
+    private async Task DisconnectAsync()
+    {
+        if (_isDisconnecting) return;
+        _isDisconnecting = true;
+        SetOrbVisualState("disconnecting");
+        HeroTitleText.Text = "Disconnecting...";
+        HeroSubtitleText.Text = "Closing tunnel & restoring OS routes…";
+        HeaderStatusText.Text = "Disconnecting…";
+        HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("StatusAmber");
+        try
+        {
+            // Keep UI completely fluid while tearing down tun2socks, xray & kernel bypass routes!
+            await Task.Run(() => _engine.DisconnectAsync());
+        }
+        finally
+        {
+            _isDisconnecting = false;
+            SetOrbVisualState("idle");
+            HeroTitleText.Text = "Tap to Connect";
+            UpdateHeroIdleSubtitle();
+            HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("TextMuted");
+            HeaderStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextSecondary");
+            HeaderStatusText.Text = "Disconnected";
+        }
+    }
+
+    private static void FadeElement(UIElement el, double to, int ms)
+    {
+        var anim = new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        el.BeginAnimation(UIElement.OpacityProperty, anim);
+    }
+
+    private void SetOrbVisualState(string state)
+    {
+        var pulseSb = (Storyboard)FindResource("OrbPulseStoryboard");
+        var connectSb = (Storyboard)FindResource("ConnectingLionSunStoryboard");
+        var tricolourRing = (System.Windows.Media.Brush)FindResource("IranTricolourRingBrush");
+
+        if (state == "connected")
+        {
+            if (_connectingAnimRunning) { connectSb.Stop(this); _connectingAnimRunning = false; }
+            FadeElement(OrbLionOverlay, 0.0, 380);
+            FadeElement(OrbInnerShine, 0.0, 420);
+            FadeElement(OrbBloom, 0.0, 480);
+            FadeElement(OrbSwordArc, 0.0, 260);
+            FadeElement(OrbShamsa, 0.0, 380);
+            // Leave a whisper-subtle hint of the precision astrolabe dial when connected
+            FadeElement(OrbAstrolabe, 0.16, 460);
+            OrbPowerIcon.Stroke = new SolidColorBrush(System.Windows.Media.Color.FromRgb(56, 204, 146));
+            FadeElement(OrbPowerIcon, 1.0, 320);
+
+            OrbOuterRing.Stroke = tricolourRing;
+            FadeElement(OrbOuterRing, 0.96, 300);
+            OrbPulseRing.Stroke = tricolourRing;
+            if (!_pulseRunning) { pulseSb.Begin(this, true); _pulseRunning = true; }
+        }
+        else if (state == "connecting")
+        {
+            if (_pulseRunning) { pulseSb.Stop(this); _pulseRunning = false; }
+            FadeElement(OrbPulseRing, 0.0, 180);
+            OrbOuterRing.Stroke = tricolourRing;
+            FadeElement(OrbOuterRing, 1.0, 240);
+
+            // Fade power icon out cleanly so the shining Lion & Sun + Shamsa own the orb!
+            FadeElement(OrbPowerIcon, 0.0, 180);
+            FadeElement(OrbSwordArc, 0.95, 260);
+            FadeElement(OrbAstrolabe, 0.78, 360);
+            FadeElement(OrbShamsa, 0.84, 360);
+            if (!_connectingAnimRunning) { connectSb.Begin(this, true); _connectingAnimRunning = true; }
+        }
+        else if (state == "disconnecting")
+        {
+            if (_connectingAnimRunning) { connectSb.Stop(this); _connectingAnimRunning = false; }
+            if (_pulseRunning) { pulseSb.Stop(this); _pulseRunning = false; }
+            FadeElement(OrbLionOverlay, 0.0, 200);
+            FadeElement(OrbInnerShine, 0.0, 220);
+            FadeElement(OrbBloom, 0.0, 240);
+            FadeElement(OrbSwordArc, 0.0, 200);
+            FadeElement(OrbShamsa, 0.0, 220);
+            FadeElement(OrbAstrolabe, 0.25, 220);
+            FadeElement(OrbOuterRing, 0.60, 220);
+            OrbPowerIcon.Stroke = (System.Windows.Media.Brush)FindResource("StatusAmber");
+            FadeElement(OrbPowerIcon, 0.72, 220);
+        }
+        else
+        {
+            if (_connectingAnimRunning) { connectSb.Stop(this); _connectingAnimRunning = false; }
+            if (_pulseRunning) { pulseSb.Stop(this); _pulseRunning = false; }
+            FadeElement(OrbLionOverlay, 0.0, 240);
+            FadeElement(OrbInnerShine, 0.0, 240);
+            FadeElement(OrbBloom, 0.0, 280);
+            FadeElement(OrbSwordArc, 0.0, 200);
+            FadeElement(OrbShamsa, 0.0, 240);
+            FadeElement(OrbAstrolabe, 0.0, 280);
+            OrbOuterRing.Stroke = tricolourRing;
+            FadeElement(OrbOuterRing, 0.46, 260);
+            OrbPulseRing.Stroke = tricolourRing;
+            FadeElement(OrbPulseRing, 0.14, 260);
+            OrbPowerIcon.Stroke = (System.Windows.Media.Brush)FindResource("TextPrimary");
+            FadeElement(OrbPowerIcon, 1.0, 260);
+        }
+    }
+
+    private void PollStatsTick()
+    {
+        _engine.SampleStats();
+
+        if (_sparkSamples.Count >= 48) _sparkSamples.Dequeue();
+        double sample = _engine.IsConnected ? (_engine.RxRateBps + _engine.TxRateBps) / 1024.0 : 0.0;
+        _sparkSamples.Enqueue(sample);
+        bool allZero = !_engine.IsConnected && sample == 0.0 && _sparkSamples.All(v => v == 0.0);
+        if (!(allZero && _lastSparkZero))
+        {
+            _lastSparkZero = allZero;
+            RedrawSparkline();
+        }
+
+        HomeDownText.Text = $"↓ {FormatRate(_engine.RxRateBps)}";
+        HomeUpText.Text = $"↑ {FormatRate(_engine.TxRateBps)}";
+        HomeTotalText.Text = $"{(_engine.RxBytes + _engine.TxBytes) / 1_048_576.0:F1} MB";
+
+        if (_engine.IsConnected && _engine.ConnectedSinceUnix > 0)
+        {
+            var span = TimeSpan.FromSeconds(Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeSeconds() - _engine.ConnectedSinceUnix));
+            HomeUptimeText.Text = span.ToString(@"hh\:mm\:ss");
+        }
+        else
+        {
+            HomeUptimeText.Text = "00:00:00";
+        }
+
+        // Check Windows proxy pollution every 5 seconds OFF the UI thread to keep animations & scrolling silky smooth
+        _tickCounter++;
+        if (_tickCounter % 5 == 1 && Interlocked.CompareExchange(ref _cleaningInFlight, 1, 0) == 0)
+        {
+            bool activeConnected = _engine.IsConnected;
+            bool isAdm = _isAdmin;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    var pollution = WindowsNetworkCleaner.InspectPollution();
+                    if (pollution.IsPolluted && activeConnected && isAdm)
+                    {
+                        _engine.ForceCleanWindowsNetwork(clearEnvVars: true);
+                        pollution = WindowsNetworkCleaner.InspectPollution();
+                    }
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        if (pollution.IsPolluted)
+                        {
+                            StaleProxyDetailText.Text = pollution.Summary;
+                            StaleProxyBox.Visibility = Visibility.Visible;
+                            CleanNetStatusText.Text = "Proxy Detected (Tap Clean)";
+                        }
+                        else
+                        {
+                            StaleProxyBox.Visibility = Visibility.Collapsed;
+                            CleanNetStatusText.Text = isAdm ? "Clean Network Enforced" : "Run as Admin for True VPN";
+                        }
+                    });
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _cleaningInFlight, 0);
+                }
+            });
+        }
+
+        // Only update LogsTextBox when new log lines actually arrive (preserves scroll & selection)
+        var logText = string.Join(Environment.NewLine, _engine.GetRecentLogs());
+        if (!string.Equals(logText, _lastLogSnapshot, StringComparison.Ordinal))
+        {
+            _lastLogSnapshot = logText;
+            LogsTextBox.Text = logText;
+        }
+    }
+
+    private void SparkCanvas_SizeChanged(object sender, SizeChangedEventArgs e) => RedrawSparkline();
+
+    private void RedrawSparkline()
+    {
+        if (SparkCanvas == null || SparkCanvas.ActualWidth < 20 || SparkCanvas.ActualHeight < 20) return;
+        double w = SparkCanvas.ActualWidth;
+        double h = SparkCanvas.ActualHeight;
+        var arr = _sparkSamples.ToArray();
+        double max = Math.Max(100.0, arr.Max() * 1.15);
+
+        var pts = new PointCollection(arr.Length);
+        var area = new PointCollection(arr.Length + 2) { new System.Windows.Point(0, h) };
+        for (int i = 0; i < arr.Length; i++)
+        {
+            double x = i * (w / Math.Max(1, arr.Length - 1));
+            double y = h - 6 - ((arr[i] / max) * (h - 14));
+            pts.Add(new System.Windows.Point(x, y));
+            area.Add(new System.Windows.Point(x, y));
+        }
+        area.Add(new System.Windows.Point(w, h));
+        SparkLine.Points = pts;
+        SparkArea.Points = area;
+    }
+
+    private static string FormatRate(long bps)
+    {
+        if (bps >= 1_048_576) return $"{bps / 1_048_576.0:F2} MB/s";
+        if (bps >= 1024) return $"{bps / 1024.0:F0} KB/s";
+        return $"{bps} B/s";
+    }
+
+    private void ClearSysProxyBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _engine.ForceCleanWindowsNetwork(clearEnvVars: true);
+        var pollution = WindowsNetworkCleaner.InspectPollution();
+        StaleProxyBox.Visibility = pollution.IsPolluted ? Visibility.Visible : Visibility.Collapsed;
+        CleanNetStatusText.Text = pollution.IsPolluted ? pollution.Summary : "Clean Network Enforced";
+    }
+
+    private void CopyLogsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        System.Windows.Clipboard.SetText(LogsTextBox.Text ?? "");
+    }
+
+    private async void RunDiagnosisBtn_Click(object sender, RoutedEventArgs e) => await ExecuteDiagnosisAsync();
+
+    private async Task ExecuteDiagnosisAsync()
+    {
+        if (_diagBusy) return;
+        _diagBusy = true;
+        RunDiagnosisBtn.IsEnabled = false;
+        FixAllBtn.IsEnabled = false;
+        RunDiagnosisBtn.Content = "Scanning...";
+        DiagSummaryTitle.Text = "Checking whether the issue is your PC, ISP, browser, or the server...";
+        DiagSummaryFa.Text = "در حال بررسی ۱۵ مورد واقعی (پروکسی، ساعت، IPv6، WebRTC، DNS، Gemini)...";
+        DiagSummaryAction.Visibility = Visibility.Collapsed;
+        DiagSummaryDot.Fill = (System.Windows.Media.Brush)FindResource("AccentIndigo");
+        try
+        {
+            var report = await Task.Run(() => NetworkDoctor.RunFullDiagnosisAsync(_engine, GetSelectedNode()));
+            _lastDiagReport = report;
+            var verdict = report.ComputeVerdict(_engine.IsConnected);
+            DiagItemsList.ItemsSource = report.Items.Select(i => new DiagnosticItemViewModel { Item = i }).ToList();
+            DiagSummaryMeta.Text = $"{verdict.BadgeEn} · {report.PassCount} OK / {report.WarnCount}W / {report.FailCount}F";
+            DiagSummaryTitle.Text = verdict.TitleEn;
+            DiagSummaryFa.Text = verdict.TitleFa;
+            DiagSummaryAction.Text = $"{verdict.ActionEn}  |  {verdict.ActionFa}";
+            DiagSummaryAction.Visibility = Visibility.Visible;
+
+            if (verdict.Kind == VerdictKind.ServerUnreachable)
+            {
+                DiagSummaryDot.Fill = (System.Windows.Media.Brush)FindResource("StatusRed");
+                DiagSummaryBanner.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(110, 239, 68, 68));
+            }
+            else if (verdict.Kind == VerdictKind.UserPcOrIspIssue)
+            {
+                DiagSummaryDot.Fill = (System.Windows.Media.Brush)FindResource("StatusAmber");
+                DiagSummaryBanner.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(110, 245, 158, 11));
+            }
+            else
+            {
+                DiagSummaryDot.Fill = (System.Windows.Media.Brush)FindResource("StatusGreen");
+                DiagSummaryBanner.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(95, 16, 185, 129));
+            }
+            FixAllBtn.IsEnabled = report.FixableCount > 0;
+            _engine.Log($"[Doctor] Verdict={verdict.BadgeEn} ({report.PassCount} OK, {report.WarnCount} Warn, {report.FailCount} Fail).");
+        }
+        catch (Exception ex)
+        {
+            DiagSummaryTitle.Text = $"Diagnosis error: {ex.Message}";
+            DiagSummaryDot.Fill = (System.Windows.Media.Brush)FindResource("StatusRed");
+        }
+        finally
+        {
+            RunDiagnosisBtn.Content = "Run Full Diagnosis";
+            RunDiagnosisBtn.IsEnabled = true;
+            _diagBusy = false;
+        }
+    }
+
+    private async void FixSingleDiagBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_diagBusy || _lastDiagReport == null) return;
+        if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string id) return;
+        var item = _lastDiagReport.Items.FirstOrDefault(i => i.Id == id);
+        if (item?.FixAsync == null) return;
+
+        _diagBusy = true;
+        btn.IsEnabled = false;
+        btn.Content = "Fixing...";
+        try
+        {
+            var result = await Task.Run(() => item.FixAsync(CancellationToken.None));
+            _engine.Log($"[Doctor] Fixed '{item.Title}': {result}");
+            System.Windows.MessageBox.Show(result, $"Fixed: {item.Title}", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            System.Windows.MessageBox.Show($"Fix failed: {ex.Message}", "Auto-Fix Error", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            _diagBusy = false;
+        }
+        await ExecuteDiagnosisAsync();
+    }
+
+    private async void FixAllBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_diagBusy || _lastDiagReport == null) return;
+        var fixable = _lastDiagReport.Items.Where(i => i.CanFix && i.FixAsync != null && i.Severity != DiagnosticSeverity.Pass).ToList();
+        if (fixable.Count == 0) return;
+
+        _diagBusy = true;
+        FixAllBtn.IsEnabled = false;
+        RunDiagnosisBtn.IsEnabled = false;
+        var results = new List<string>();
+        try
+        {
+            foreach (var it in fixable)
+            {
+                try
+                {
+                    var r = await Task.Run(() => it.FixAsync!(CancellationToken.None));
+                    results.Add($"• {it.Title}: {r}");
+                    _engine.Log($"[Doctor] Auto-fix '{it.Title}': {r}");
+                }
+                catch (Exception ex)
+                {
+                    results.Add($"• {it.Title}: FAILED ({ex.Message})");
+                }
+            }
+            System.Windows.MessageBox.Show(string.Join("\n\n", results), "Auto-Fix Complete", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        finally
+        {
+            RunDiagnosisBtn.IsEnabled = true;
+            _diagBusy = false;
+        }
+        await ExecuteDiagnosisAsync();
+    }
+
+    private async void RescueNetBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var ans = System.Windows.MessageBox.Show(
+            "Emergency Network Reset will:\n\n• Disconnect XGate VPN\n• Clear all Windows proxies, PAC & proxy env vars\n• Remove stale VPN split routes\n• Reset physical adapter DNS to DHCP & restore IPv6\n• Remove Chrome/Edge QUIC policy override\n• Flush DNS & reset Winsock catalog\n\nContinue?",
+            "Reset Windows Network",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+        if (ans != MessageBoxResult.Yes) return;
+
+        try
+        {
+            if (_engine.IsConnected) await DisconnectAsync();
+            var summary = await Task.Run(() => NetworkDoctor.EmergencyResetNetworkAsync(_engine));
+            _engine.Log($"[Doctor] Emergency Reset: {summary}");
+            System.Windows.MessageBox.Show(summary, "Network Reset Done", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            System.Windows.MessageBox.Show($"Reset error: {ex.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        await ExecuteDiagnosisAsync();
+    }
+
+    private void CopyDiagReportBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_lastDiagReport == null)
+        {
+            System.Windows.MessageBox.Show("Run Full Diagnosis first.", "No Report Yet", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        var text = _lastDiagReport.ToSupportText(UpdateChecker.CurrentVersion, _engine.IsConnected, _engine.ActiveNode?.Name, _engine.VerifiedExitIp);
+        System.Windows.Clipboard.SetText(text);
+        DiagSummaryMeta.Text = "Copied privacy-safe report!";
+    }
+
+    private void RefreshCoreGeoBadge()
+    {
+        try
+        {
+            var xVer = CoreUpdater.ReadXrayVersion(CoreUpdater.ResolveActiveXrayExe(_engine.AssetDir));
+            var gAge = GeoDataManager.GetActiveGeoAgeDays(_engine.AssetDir);
+            CoreGeoVersionText.Text = $"Xray {xVer} · IR {gAge:F0}d";
+        }
+        catch { }
+    }
+
+    private async Task AutoCheckUpdatesSilentlyAsync()
+    {
+        try
+        {
+            await Task.Delay(4000);
+            if (GeoDataManager.NeedsBackgroundRefresh(_engine.AssetDir))
+            {
+                var (geoOk, geoMsg) = await GeoDataManager.RefreshAsync();
+                _engine.Log($"[Geo] {(geoOk ? "OK" : "Skip")}: {geoMsg}");
+            }
+            if (CoreUpdater.NeedsBackgroundCheck())
+            {
+                var coreRes = await CoreUpdater.CheckAndUpdateAllAsync(_engine.AssetDir, _engine.Log);
+                if (coreRes.AnyUpdated)
+                    _engine.Log($"[Core] Ready: {coreRes.Summary}");
+            }
+            Dispatcher.Invoke(RefreshCoreGeoBadge);
+            var upd = await UpdateChecker.CheckForUpdateAsync();
+            if (upd != null)
+            {
+                _pendingUpdate = upd;
+                UpdateBannerTitle.Text = upd.HasPatch ? $"Quick Update v{upd.Version} (~{Math.Max(1, upd.PatchSizeBytes / 1048576.0):F1} MB)" : $"Update v{upd.Version} Ready";
+                UpdateBannerDetail.Text = string.IsNullOrWhiteSpace(upd.Changelog)
+                    ? (upd.HasPatch ? "Instant in-app update (no reinstall)." : "Verified HTTPS update available.")
+                    : upd.Changelog;
+                InstallUpdateBtn.Content = upd.HasPatch ? "Update & Restart" : "Download & Install";
+                UpdateBannerBox.Visibility = Visibility.Visible;
+            }
+        }
+        catch { }
+    }
+
+    private async void CheckUpdatesBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isUpdating) return;
+        CheckUpdatesBtn.IsEnabled = false;
+        CheckUpdatesBtn.Content = "Checking...";
+        try
+        {
+            // Unified 1-click update check: IR Geo rules + Xray/tun2socks cores + XGate app!
+            var geoTask = GeoDataManager.RefreshAsync();
+            var coreTask = CoreUpdater.CheckAndUpdateAllAsync(_engine.AssetDir, _engine.Log);
+            var appTask = UpdateChecker.CheckForUpdateAsync();
+            await Task.WhenAll(geoTask, coreTask, appTask);
+
+            var (_, geoMsg) = await geoTask;
+            var coreRes = await coreTask;
+            var upd = await appTask;
+            RefreshCoreGeoBadge();
+
+            if (upd != null)
+            {
+                _pendingUpdate = upd;
+                UpdateBannerTitle.Text = upd.HasPatch ? $"Quick Update v{upd.Version} (~{Math.Max(1, upd.PatchSizeBytes / 1048576.0):F1} MB)" : $"Update v{upd.Version} Ready";
+                UpdateBannerDetail.Text = string.IsNullOrWhiteSpace(upd.Changelog)
+                    ? (upd.HasPatch ? "Instant in-app update (no reinstall)." : "Verified HTTPS update available.")
+                    : upd.Changelog;
+                InstallUpdateBtn.Content = upd.HasPatch ? "Update & Restart" : "Download & Install";
+                UpdateBannerBox.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                UpdateBannerBox.Visibility = Visibility.Collapsed;
+            }
+
+            var appLine = upd != null
+                ? $"App: v{upd.Version} available ({(upd.HasPatch ? "in-app patch — click Update & Restart" : "full setup")})"
+                : $"App: v{UpdateChecker.CurrentVersion} is up to date";
+            System.Windows.MessageBox.Show(
+                $"{appLine}\nCores: {coreRes.Summary}\nIR Geo: {geoMsg}",
+                upd != null ? "Update Ready" : "All Components Checked",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            System.Windows.MessageBox.Show(
+                $"Could not check for updates right now:\n{ex.Message}",
+                "Update Check Failed",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
+        finally
+        {
+            CheckUpdatesBtn.IsEnabled = true;
+            CheckUpdatesBtn.Content = "Check Updates";
+        }
+    }
+
+    private async void InstallUpdateBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_pendingUpdate == null || _isUpdating) return;
+        _isUpdating = true;
+        InstallUpdateBtn.IsEnabled = false;
+        var progress = new Progress<double>(p =>
+            Dispatcher.Invoke(() => InstallUpdateBtn.Content = $"Downloading {p * 100:F0}%"));
+        try
+        {
+            if (_pendingUpdate.HasPatch)
+            {
+                InstallUpdateBtn.Content = "Downloading patch...";
+                var payloadDir = await UpdateChecker.DownloadAndStagePatchAsync(_pendingUpdate, progress);
+                InstallUpdateBtn.Content = "Applying...";
+                if (_engine.IsConnected) await DisconnectAsync();
+                UpdateChecker.LaunchSelfPatchAndRestart(payloadDir, _pendingUpdate.Version);
+            }
+            else
+            {
+                InstallUpdateBtn.Content = "Downloading...";
+                var exePath = await UpdateChecker.DownloadAndVerifyInstallerAsync(_pendingUpdate, progress);
+                InstallUpdateBtn.Content = "Launching...";
+                if (_engine.IsConnected) await DisconnectAsync();
+                UpdateChecker.LaunchInstaller(exePath);
+            }
+            _reallyExiting = true;
+            if (_trayIcon != null) _trayIcon.Visible = false;
+            _engine.Dispose();
+            System.Windows.Application.Current.Shutdown();
+        }
+        catch (Exception ex)
+        {
+            InstallUpdateBtn.Content = _pendingUpdate.HasPatch ? "Update & Restart" : "Download & Install";
+            InstallUpdateBtn.IsEnabled = true;
+            System.Windows.MessageBox.Show(
+                $"Update download failed:\n{ex.Message}",
+                "Update Error",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+        }
+        finally
+        {
+            _isUpdating = false;
+        }
+    }
+}

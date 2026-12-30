@@ -1,0 +1,25 @@
+# Build outputs
+[Bb]in/
+[Oo]bj/
+publish/
+dist/
+*.user
+*.suo
+*.cache
+.vs/
+.vscode/
+
+# Large third-party binaries & geo databases (fetch before building)
+assets/xray.exe
+assets/tun2socks.exe
+assets/wintun.dll
+assets/geoip.dat
+assets/geosite.dat
+
+# Local state & secrets
+state.json
+*.pfx
+*.snk
+*.key
+*.pem
+*.bak

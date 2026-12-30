@@ -1,0 +1,680 @@
+<Window x:Class="XGate.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        Title="XGate"
+        Width="1120" Height="740" MinWidth="980" MinHeight="650"
+        WindowStartupLocation="CenterScreen"
+        WindowStyle="None"
+        ResizeMode="CanResizeWithGrip"
+        Background="{StaticResource BgCanvas}"
+        Icon="pack://application:,,,/Assets/xgate.ico"
+        Closing="Window_Closing"
+        StateChanged="Window_StateChanged">
+
+    <shell:WindowChrome.WindowChrome>
+        <shell:WindowChrome CaptionHeight="46"
+                            CornerRadius="12"
+                            GlassFrameThickness="1"
+                            ResizeBorderThickness="6"
+                            UseAeroCaptionButtons="False"/>
+    </shell:WindowChrome.WindowChrome>
+
+    <Window.Resources>
+        <!-- Horizontal Iran tricolour bezel gradient (top: emerald, middle: warm ivory, bottom: crimson) -->
+        <LinearGradientBrush x:Key="IranTricolourRingBrush" StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#12B272" Offset="0.00"/>
+            <GradientStop Color="#12B272" Offset="0.31"/>
+            <GradientStop Color="#EAE6DC" Offset="0.39"/>
+            <GradientStop Color="#EAE6DC" Offset="0.61"/>
+            <GradientStop Color="#BC3444" Offset="0.69"/>
+            <GradientStop Color="#BC3444" Offset="1.00"/>
+        </LinearGradientBrush>
+
+        <!-- Smooth GPU-cached Storyboards: ZERO runtime BlurEffect/DropShadowEffect -> locked 60-144 FPS -->
+        <Storyboard x:Key="OrbPulseStoryboard" RepeatBehavior="Forever">
+            <DoubleAnimation Storyboard.TargetName="OrbPulseRing" Storyboard.TargetProperty="Opacity"
+                             From="0.44" To="0.06" Duration="0:0:2.2" AutoReverse="True">
+                <DoubleAnimation.EasingFunction>
+                    <SineEase EasingMode="EaseInOut"/>
+                </DoubleAnimation.EasingFunction>
+            </DoubleAnimation>
+            <DoubleAnimation Storyboard.TargetName="OrbPulseScale" Storyboard.TargetProperty="ScaleX"
+                             From="1.0" To="1.10" Duration="0:0:2.2" AutoReverse="True">
+                <DoubleAnimation.EasingFunction>
+                    <SineEase EasingMode="EaseInOut"/>
+                </DoubleAnimation.EasingFunction>
+            </DoubleAnimation>
+            <DoubleAnimation Storyboard.TargetName="OrbPulseScale" Storyboard.TargetProperty="ScaleY"
+                             From="1.0" To="1.10" Duration="0:0:2.2" AutoReverse="True">
+                <DoubleAnimation.EasingFunction>
+                    <SineEase EasingMode="EaseInOut"/>
+                </DoubleAnimation.EasingFunction>
+            </DoubleAnimation>
+        </Storyboard>
+
+        <!-- Persian Astrolabe (CW) + 12-petal Shamsa rosette (CCW) + curved shamshir sweep + Lion & Sun breathing -->
+        <Storyboard x:Key="ConnectingLionSunStoryboard" RepeatBehavior="Forever">
+            <DoubleAnimation Storyboard.TargetName="SwordArcRotate" Storyboard.TargetProperty="Angle"
+                             From="0" To="360" Duration="0:0:1.55"/>
+            <DoubleAnimation Storyboard.TargetName="AstrolabeRotate" Storyboard.TargetProperty="Angle"
+                             From="0" To="360" Duration="0:0:26"/>
+            <DoubleAnimation Storyboard.TargetName="ShamsaRotate" Storyboard.TargetProperty="Angle"
+                             From="360" To="0" Duration="0:0:18"/>
+            <DoubleAnimation Storyboard.TargetName="OrbBloom" Storyboard.TargetProperty="Opacity"
+                             From="0.58" To="0.95" Duration="0:0:1.35" AutoReverse="True">
+                <DoubleAnimation.EasingFunction>
+                    <SineEase EasingMode="EaseInOut"/>
+                </DoubleAnimation.EasingFunction>
+            </DoubleAnimation>
+            <DoubleAnimation Storyboard.TargetName="OrbInnerShine" Storyboard.TargetProperty="Opacity"
+                             From="0.34" To="0.62" Duration="0:0:1.35" AutoReverse="True">
+                <DoubleAnimation.EasingFunction>
+                    <SineEase EasingMode="EaseInOut"/>
+                </DoubleAnimation.EasingFunction>
+            </DoubleAnimation>
+            <DoubleAnimation Storyboard.TargetName="OrbLionOverlay" Storyboard.TargetProperty="Opacity"
+                             From="0.78" To="0.98" Duration="0:0:1.35" AutoReverse="True">
+                <DoubleAnimation.EasingFunction>
+                    <SineEase EasingMode="EaseInOut"/>
+                </DoubleAnimation.EasingFunction>
+            </DoubleAnimation>
+            <DoubleAnimation Storyboard.TargetName="OrbLionScale" Storyboard.TargetProperty="ScaleX"
+                             From="0.97" To="1.03" Duration="0:0:1.35" AutoReverse="True">
+                <DoubleAnimation.EasingFunction>
+                    <SineEase EasingMode="EaseInOut"/>
+                </DoubleAnimation.EasingFunction>
+            </DoubleAnimation>
+            <DoubleAnimation Storyboard.TargetName="OrbLionScale" Storyboard.TargetProperty="ScaleY"
+                             From="0.97" To="1.03" Duration="0:0:1.35" AutoReverse="True">
+                <DoubleAnimation.EasingFunction>
+                    <SineEase EasingMode="EaseInOut"/>
+                </DoubleAnimation.EasingFunction>
+            </DoubleAnimation>
+        </Storyboard>
+    </Window.Resources>
+
+    <Grid x:Name="RootFrameGrid" Background="{StaticResource BgCanvas}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="46"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- ==================== CUSTOM BORDERLESS HEADER BAR ==================== -->
+        <Border Grid.Row="0" Background="{StaticResource BgSidebar}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,0,0,1" Padding="14,0">
+            <Grid>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left">
+                    <Image Source="pack://application:,,,/Assets/xgate-logo.png" Width="24" Height="24" RenderOptions.BitmapScalingMode="HighQuality" Margin="0,0,10,0"/>
+                    <TextBlock Text="XGATE" FontFamily="{StaticResource FontDisplay}" FontSize="14.5" FontWeight="Bold" VerticalAlignment="Center"/>
+                    <Border Background="{StaticResource BgElevated}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="4" Padding="6,2" Margin="9,0,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="XRAY TRUE VPN" FontFamily="{StaticResource FontMono}" FontSize="9.5" Foreground="{StaticResource TextMuted}"/>
+                    </Border>
+                    <!-- Crisp horizontal Iran flag WITH the Lion & Sun emblem -->
+                    <Image Source="pack://application:,,,/Assets/iran-flag-lion.png"
+                           Width="28" Height="16.5"
+                           Margin="9,0,0,0"
+                           VerticalAlignment="Center"
+                           RenderOptions.BitmapScalingMode="HighQuality"
+                           ToolTip="Iran · Lion &amp; Sun"/>
+                </StackPanel>
+
+                <Border HorizontalAlignment="Center" VerticalAlignment="Center"
+                        Background="{StaticResource BgCard}" BorderBrush="#3E10A86E" BorderThickness="1"
+                        CornerRadius="13" Padding="12,4.5">
+                    <StackPanel Orientation="Horizontal">
+                        <Ellipse x:Name="HeaderStatusDot" Width="7" Height="7" Fill="{StaticResource TextMuted}" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                        <TextBlock x:Name="HeaderStatusText" Text="Disconnected" FontSize="11.5" FontWeight="Medium" Foreground="{StaticResource TextSecondary}"/>
+                    </StackPanel>
+                </Border>
+
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Button Style="{StaticResource CaptionBtn}" Click="MinimizeBtn_Click" ToolTip="Minimize">
+                        <Path Data="M 0 0 H 10" Stroke="{StaticResource TextSecondary}" StrokeThickness="1.3" Width="10" Height="1"/>
+                    </Button>
+                    <Button Style="{StaticResource CaptionBtn}" Click="MaximizeBtn_Click" ToolTip="Maximize / Restore" Margin="2,0">
+                        <Path Data="M 0 0 H 9 V 9 H 0 Z" Stroke="{StaticResource TextSecondary}" StrokeThickness="1.2" Width="9" Height="9"/>
+                    </Button>
+                    <Button Style="{StaticResource CaptionCloseBtn}" Click="CloseBtn_Click" ToolTip="Minimize to Tray">
+                        <Path Data="M 0 0 L 9 9 M 9 0 L 0 9" Stroke="{StaticResource TextSecondary}" StrokeThickness="1.3" Width="9" Height="9"/>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- ==================== MAIN WORKSPACE ==================== -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="206"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- LEFT SIDEBAR -->
+            <Border Grid.Column="0" Background="{StaticResource BgSidebar}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,0,1,0" Padding="12,16">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Top">
+                        <TextBlock Text="VPN CLIENT" Style="{StaticResource SectionLabel}" Margin="10,0,0,7"/>
+
+                        <Button x:Name="NavHomeBtn" Style="{StaticResource NavBtn}" Click="NavBtn_Click" Tag="Home">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Data="M 12 2 V 11 M 17.6 5.6 A 8 8 0 1 1 6.4 5.6"
+                                      Width="15" Height="15" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Margin="0,0,10,0"/>
+                                <TextBlock Text="Quick Connect" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                            </StackPanel>
+                        </Button>
+
+                        <Button x:Name="NavServersBtn" Style="{StaticResource NavBtn}" Click="NavBtn_Click" Tag="Servers">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Data="M 4 6 H 20 V 10 H 4 Z M 4 14 H 20 V 18 H 4 Z M 7 8 H 7.01 M 7 16 H 7.01"
+                                      Width="15" Height="15" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Margin="0,0,10,0"/>
+                                <TextBlock Text="Servers &amp; Import" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                            </StackPanel>
+                        </Button>
+
+                        <Button x:Name="NavLogsBtn" Style="{StaticResource NavBtn}" Click="NavBtn_Click" Tag="Logs">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Data="M 4 6 L 9 11 L 4 16 M 11 16 H 20"
+                                      Width="15" Height="15" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Margin="0,0,10,0"/>
+                                <TextBlock Text="Diagnostics" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+
+                    <!-- ADMIN / SYSTEM FOOTER -->
+                    <StackPanel DockPanel.Dock="Bottom" VerticalAlignment="Bottom">
+                        <Border x:Name="UpdateBannerBox" Background="#16211F" BorderBrush="#4010B981" BorderThickness="1" CornerRadius="10" Padding="11" Margin="0,0,0,8" Visibility="Collapsed">
+                            <StackPanel>
+                                <TextBlock x:Name="UpdateBannerTitle" Text="Update Available" FontWeight="SemiBold" FontSize="11.5" Foreground="{StaticResource StatusGreen}"/>
+                                <TextBlock x:Name="UpdateBannerDetail" Text="A newer version is ready." FontSize="10.5" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,7" TextWrapping="Wrap"/>
+                                <Button x:Name="InstallUpdateBtn" Content="Download &amp; Install" Style="{StaticResource PrimaryBtn}" Padding="8,5" FontSize="11" Click="InstallUpdateBtn_Click"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="12">
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal">
+                                    <Ellipse x:Name="AdminDot" Width="7" Height="7" Fill="{StaticResource StatusGreen}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBlock x:Name="AdminStateText" Text="Admin TUN Ready" FontWeight="SemiBold" FontSize="12"/>
+                                </StackPanel>
+                                <TextBlock x:Name="CleanNetStatusText" Text="Clean Network Enforced" FontSize="11" Foreground="{StaticResource TextMuted}" Margin="0,4,0,6" TextTrimming="CharacterEllipsis"/>
+                                <Grid Margin="0,0,0,3">
+                                    <TextBlock x:Name="AppVersionText" Text="v1.5.2" FontFamily="{StaticResource FontMono}" FontSize="10" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
+                                    <Button x:Name="CheckUpdatesBtn" Content="Check Updates" Style="{StaticResource GhostBtn}" Padding="7,3" FontSize="10" HorizontalAlignment="Right" Click="CheckUpdatesBtn_Click"/>
+                                </Grid>
+                                <TextBlock x:Name="CoreGeoVersionText" Text="Xray · IR rules" FontFamily="{StaticResource FontMono}" FontSize="9.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,6" TextTrimming="CharacterEllipsis"/>
+                                <Border x:Name="StaleProxyBox" Background="#251A12" BorderBrush="#40F59E0B" BorderThickness="1" CornerRadius="7" Padding="8" Visibility="Collapsed">
+                                    <StackPanel>
+                                        <TextBlock x:Name="StaleProxyDetailText" Text="Windows Proxy Active" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource StatusAmber}" TextTrimming="CharacterEllipsis"/>
+                                        <Button Content="Force Clean Now" Style="{StaticResource GhostBtn}" Padding="8,4" FontSize="11" Margin="0,6,0,0" Click="ClearSysProxyBtn_Click"/>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <!-- CONTENT STAGE -->
+            <Grid Grid.Column="1" ClipToBounds="True">
+                <Grid Margin="20,18,20,18">
+                <!-- ==================== PAGE 0: 1-TAP HOME ==================== -->
+                <Grid x:Name="HomePage" Visibility="Visible">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="195"/>
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0" Margin="0,0,0,14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="1.1*"/>
+                            <ColumnDefinition Width="1.15*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <!-- LEFT: 1-TAP POWER ORB -->
+                        <Border Grid.Column="0" Margin="0,0,14,0" Style="{StaticResource CardBorder}" CornerRadius="14" Padding="20,10" ClipToBounds="False">
+                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" ClipToBounds="False">
+                                <Grid Width="290" Height="290" HorizontalAlignment="Center" ClipToBounds="False" Cursor="Hand" MouseLeftButtonUp="HeroOrb_Click" ToolTip="Click to Connect or Disconnect True VPN">
+                                    <!-- Pre-baked wide uncropped emerald/gold/crimson ambient bloom (zero runtime BlurEffect, alpha=0 at border!) -->
+                                    <Image x:Name="OrbBloom"
+                                           Source="pack://application:,,,/Assets/orb-bloom.png"
+                                           Width="290" Height="290"
+                                           Opacity="0"
+                                           IsHitTestVisible="False"
+                                           RenderOptions.BitmapScalingMode="HighQuality">
+                                        <Image.CacheMode>
+                                            <BitmapCache RenderAtScale="1"/>
+                                        </Image.CacheMode>
+                                    </Image>
+
+                                    <!-- Outer Swiss-chronometer / Persian astrolabe bezel (120 precision ticks, CW 26s) -->
+                                    <Image x:Name="OrbAstrolabe"
+                                           Source="pack://application:,,,/Assets/orb-astrolabe-outer.png"
+                                           Width="242" Height="242"
+                                           Opacity="0"
+                                           IsHitTestVisible="False"
+                                           RenderTransformOrigin="0.5,0.5"
+                                           RenderOptions.BitmapScalingMode="HighQuality">
+                                        <Image.CacheMode>
+                                            <BitmapCache RenderAtScale="1"/>
+                                        </Image.CacheMode>
+                                        <Image.RenderTransform>
+                                            <RotateTransform x:Name="AstrolabeRotate" Angle="0"/>
+                                        </Image.RenderTransform>
+                                    </Image>
+
+                                    <!-- Inner 12-petal Persian Shamsa rosette (CCW 18s) -->
+                                    <Image x:Name="OrbShamsa"
+                                           Source="pack://application:,,,/Assets/orb-shamsa-rosette.png"
+                                           Width="218" Height="218"
+                                           Opacity="0"
+                                           IsHitTestVisible="False"
+                                           RenderTransformOrigin="0.5,0.5"
+                                           RenderOptions.BitmapScalingMode="HighQuality">
+                                        <Image.CacheMode>
+                                            <BitmapCache RenderAtScale="1"/>
+                                        </Image.CacheMode>
+                                        <Image.RenderTransform>
+                                            <RotateTransform x:Name="ShamsaRotate" Angle="0"/>
+                                        </Image.RenderTransform>
+                                    </Image>
+
+                                    <Ellipse x:Name="OrbPulseRing" Width="180" Height="180" Stroke="{StaticResource IranTricolourRingBrush}" StrokeThickness="1.3" Opacity="0.16" RenderTransformOrigin="0.5,0.5">
+                                        <Ellipse.RenderTransform>
+                                            <ScaleTransform x:Name="OrbPulseScale" ScaleX="1" ScaleY="1"/>
+                                        </Ellipse.RenderTransform>
+                                    </Ellipse>
+
+                                    <Ellipse x:Name="OrbOuterRing" Width="156" Height="156" Stroke="{StaticResource IranTricolourRingBrush}" StrokeThickness="2.6" Opacity="0.46">
+                                        <Ellipse.Fill>
+                                            <SolidColorBrush Color="#11141A"/>
+                                        </Ellipse.Fill>
+                                    </Ellipse>
+
+                                    <!-- Curved champagne-gold shamshir-blade sweeping arc (rotates smoothly around bezel while Connecting!) -->
+                                    <Path x:Name="OrbSwordArc"
+                                          Width="290" Height="290"
+                                          Stretch="None"
+                                          Opacity="0"
+                                          IsHitTestVisible="False"
+                                          StrokeThickness="3.0"
+                                          StrokeStartLineCap="Round"
+                                          StrokeEndLineCap="Round"
+                                          RenderTransformOrigin="0.5,0.5"
+                                          Data="M 145,67 A 78,78 0 0 1 222.5,154">
+                                        <Path.CacheMode>
+                                            <BitmapCache RenderAtScale="1"/>
+                                        </Path.CacheMode>
+                                        <Path.Stroke>
+                                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                                <GradientStop Color="#00E8C878" Offset="0.0"/>
+                                                <GradientStop Color="#99E0BE6A" Offset="0.45"/>
+                                                <GradientStop Color="#FFF4DA90" Offset="1.0"/>
+                                            </LinearGradientBrush>
+                                        </Path.Stroke>
+                                        <Path.RenderTransform>
+                                            <RotateTransform x:Name="SwordArcRotate" Angle="0"/>
+                                        </Path.RenderTransform>
+                                    </Path>
+
+                                    <!-- Clean brushed obsidian inner orb disk -->
+                                    <Ellipse Width="134" Height="134" Stroke="#1FFFFFFF" StrokeThickness="1">
+                                        <Ellipse.Fill>
+                                            <RadialGradientBrush Center="0.35,0.3" RadiusX="0.8" RadiusY="0.8">
+                                                <GradientStop Color="#1F242F" Offset="0"/>
+                                                <GradientStop Color="#13171F" Offset="1"/>
+                                            </RadialGradientBrush>
+                                        </Ellipse.Fill>
+                                    </Ellipse>
+
+                                    <!-- Soft golden-ivory inner orb shine (pure radial gradient, zero BlurEffect!) -->
+                                    <Ellipse x:Name="OrbInnerShine" Width="132" Height="132" Opacity="0" IsHitTestVisible="False">
+                                        <Ellipse.Fill>
+                                            <RadialGradientBrush Center="0.5,0.46" RadiusX="0.56" RadiusY="0.56">
+                                                <GradientStop Color="#9AEBD28E" Offset="0.0"/>
+                                                <GradientStop Color="#42D4B05E" Offset="0.52"/>
+                                                <GradientStop Color="#0E10A86E" Offset="0.84"/>
+                                                <GradientStop Color="#00000000" Offset="1.0"/>
+                                            </RadialGradientBrush>
+                                        </Ellipse.Fill>
+                                    </Ellipse>
+
+                                    <!-- Lion & Sun with PRE-BAKED soft golden halo (zero DropShadowEffect, zero clipping!) -->
+                                    <Image x:Name="OrbLionOverlay"
+                                           Source="pack://application:,,,/Assets/lion-sun-crest-glow.png"
+                                           Width="156" Height="125"
+                                           Opacity="0"
+                                           IsHitTestVisible="False"
+                                           RenderTransformOrigin="0.5,0.5"
+                                           RenderOptions.BitmapScalingMode="HighQuality">
+                                        <Image.CacheMode>
+                                            <BitmapCache RenderAtScale="1"/>
+                                        </Image.CacheMode>
+                                        <Image.RenderTransform>
+                                            <ScaleTransform x:Name="OrbLionScale" ScaleX="0.97" ScaleY="0.97"/>
+                                        </Image.RenderTransform>
+                                    </Image>
+
+                                    <Path x:Name="OrbPowerIcon"
+                                          Data="M 12 2 V 11 M 17.6 5.6 A 8 8 0 1 1 6.4 5.6"
+                                          Width="40" Height="40" Stretch="Uniform"
+                                          Stroke="{StaticResource TextPrimary}" StrokeThickness="2.1"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Grid>
+
+                                <TextBlock x:Name="HeroTitleText" Text="Tap to Connect" FontFamily="{StaticResource FontDisplay}" FontSize="22" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,-22,0,3"/>
+                                <TextBlock x:Name="HeroSubtitleText" Text="Paste your subscription link on the right to begin" FontFamily="{StaticResource FontMono}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="360"/>
+                                <Border x:Name="HeroTriageBox" Margin="0,12,0,0" Background="#251A12" BorderBrush="#55F59E0B" BorderThickness="1" CornerRadius="9" Padding="11,8" MaxWidth="380" Visibility="Collapsed">
+                                    <StackPanel>
+                                        <TextBlock x:Name="HeroTriageTitle" FontWeight="SemiBold" FontSize="11.5" Foreground="{StaticResource StatusAmber}" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center"/>
+                                        <TextBlock x:Name="HeroTriageFa" FontSize="11" Foreground="{StaticResource TextSecondary}" FlowDirection="RightToLeft" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center" Margin="0,2,0,6"/>
+                                        <Button Content="Open Doctor &amp; Fix" Style="{StaticResource GhostBtn}" Padding="10,4" FontSize="10.5" HorizontalAlignment="Center" Click="OpenDoctorBtn_Click"/>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- RIGHT: SUBSCRIPTION BAR + SERVER CARDS -->
+                        <Border Grid.Column="1" Style="{StaticResource CardBorder}" Padding="16">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+
+                                <Grid Grid.Row="0" Margin="0,0,0,6">
+                                    <TextBlock Text="SUBSCRIPTION LINK" Style="{StaticResource SectionLabel}" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="SubUsageText" Text="Not synced" FontFamily="{StaticResource FontMono}" FontSize="10.5" Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Right"/>
+                                </Grid>
+
+                                <Grid Grid.Row="1" Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="SubUrlBox" Grid.Column="0" Style="{StaticResource DarkTextBox}" FontFamily="{StaticResource FontMono}" FontSize="11.5" Margin="0,0,8,0" ToolTip="Paste your Xray/V2Ray subscription URL"/>
+                                    <Button x:Name="SyncSubBtn" Grid.Column="1" Content="Sync" Style="{StaticResource PrimaryBtn}" Padding="14,8" Click="SyncSubBtn_Click"/>
+                                </Grid>
+
+                                <Grid Grid.Row="2" Margin="0,0,0,8">
+                                    <TextBlock Text="SERVERS (1-TAP CONNECT)" Style="{StaticResource SectionLabel}" VerticalAlignment="Center"/>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <Button x:Name="TestAllBtn" Content="Test Pings" Style="{StaticResource GhostBtn}" Padding="9,4" FontSize="11" Margin="0,0,6,0" Click="TestAllBtn_Click"/>
+                                        <Button x:Name="AutoBestBtn" Content="Auto-Best" Style="{StaticResource GhostBtn}" Padding="9,4" FontSize="11" Click="AutoBestBtn_Click"/>
+                                    </StackPanel>
+                                </Grid>
+
+                                <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto">
+                                    <ItemsControl x:Name="HomeServersList">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Margin="0,0,4,8" CornerRadius="9" Padding="12,10" Cursor="Hand"
+                                                        Background="{Binding CardBg}" BorderBrush="{Binding CardBorder}" BorderThickness="1"
+                                                        MouseLeftButtonUp="ServerCard_Click" Tag="{Binding Node.Id}">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Grid.Column="0" Width="2.5" CornerRadius="1.5" Background="{Binding IndicatorBrush}" Margin="0,1,10,1"/>
+                                                        <StackPanel Grid.Column="1" Margin="0,0,8,0">
+                                                            <TextBlock Text="{Binding Node.Name}" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis"/>
+                                                            <TextBlock Text="{Binding EndpointLine}" FontFamily="{StaticResource FontMono}" FontSize="10.5" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                                            <Border Background="{Binding SourceBg}" CornerRadius="4" Padding="5,2" Margin="0,0,5,0">
+                                                                <TextBlock Text="{Binding SourceTag}" FontFamily="{StaticResource FontMono}" FontSize="8.5" Foreground="{Binding SourceFg}"/>
+                                                            </Border>
+                                                            <Border Background="{StaticResource BgElevated}" CornerRadius="4" Padding="6,2.5" Margin="0,0,7,0">
+                                                                <TextBlock Text="{Binding Node.ProtocolBadge}" FontFamily="{StaticResource FontMono}" FontSize="9.5" Foreground="{StaticResource TextSecondary}"/>
+                                                            </Border>
+                                                            <TextBlock Text="{Binding PingText}" FontFamily="{StaticResource FontMono}" FontSize="11.5" Foreground="{Binding PingBrush}" MinWidth="46" TextAlignment="Right"/>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </Grid>
+                        </Border>
+                    </Grid>
+
+                    <!-- BOTTOM ROW: LIVE WINTUN SPARKLINE + ROUTING MODE -->
+                    <Grid Grid.Row="1">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="1.55*"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <Border Grid.Column="0" Style="{StaticResource CardBorder}" Margin="0,0,14,0" Padding="16,14">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <Grid Grid.Row="0" Margin="0,0,0,10">
+                                    <TextBlock Text="WINTUN INTERFACE THROUGHPUT" Style="{StaticResource SectionLabel}" VerticalAlignment="Center"/>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <TextBlock x:Name="HomeDownText" Text="↓ 0 B/s" FontFamily="{StaticResource FontMono}" FontSize="12" Foreground="{StaticResource StatusGreen}" Margin="0,0,14,0"/>
+                                        <TextBlock x:Name="HomeUpText" Text="↑ 0 B/s" FontFamily="{StaticResource FontMono}" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,14,0"/>
+                                        <TextBlock x:Name="HomeTotalText" Text="0.0 MB" FontFamily="{StaticResource FontMono}" FontSize="12" Foreground="{StaticResource TextMuted}" Margin="0,0,14,0"/>
+                                        <TextBlock x:Name="HomeUptimeText" Text="00:00:00" FontFamily="{StaticResource FontMono}" FontSize="12" Foreground="{StaticResource TextPrimary}"/>
+                                    </StackPanel>
+                                </Grid>
+
+                                <Border Grid.Row="1" Background="#0B0C10" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" ClipToBounds="True" SizeChanged="SparkCanvas_SizeChanged">
+                                    <Canvas x:Name="SparkCanvas">
+                                        <Polygon x:Name="SparkArea" Fill="#1B10A86E"/>
+                                        <Polyline x:Name="SparkLine" Stroke="#10A86E" StrokeThickness="2" StrokeLineJoin="Round"/>
+                                    </Canvas>
+                                </Border>
+                            </Grid>
+                        </Border>
+
+                        <Border Grid.Column="1" Style="{StaticResource CardBorder}" Padding="16,14">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Top" Text="TRUE VPN ROUTING" Style="{StaticResource SectionLabel}" Margin="0,0,0,8"/>
+                                <Border DockPanel.Dock="Top" Background="{StaticResource BgCanvas}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="7" Padding="3" Margin="0,0,0,10">
+                                    <UniformGrid Columns="3">
+                                        <RadioButton x:Name="RouteGlobalRadio" Content="Global" Style="{StaticResource SegmentedRadio}" GroupName="VpnRoute" IsChecked="True" Checked="RouteMode_Changed"/>
+                                        <RadioButton x:Name="RouteBypassIranRadio" Content="Bypass IR" Style="{StaticResource SegmentedRadio}" GroupName="VpnRoute" Checked="RouteMode_Changed"/>
+                                        <RadioButton x:Name="RouteStrictRadio" Content="Strict" Style="{StaticResource SegmentedRadio}" GroupName="VpnRoute" Checked="RouteMode_Changed" ToolTip="Anti-Leak Mode: blocks WebRTC STUN, DoT, LLMNR/SMHNR, IPv6, browser DoH &amp; QUIC, zero Iran bypass"/>
+                                    </UniformGrid>
+                                </Border>
+                                <StackPanel DockPanel.Dock="Top">
+                                    <TextBlock x:Name="RouteModeDetailLine1" Text="TUN: XGate-VPN · MTU 1280" FontFamily="{StaticResource FontMono}" FontSize="10.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="RouteModeDetailLine2" Text="DNS: DoH 1.1.1.1 / 8.8.8.8 · QUIC off" FontFamily="{StaticResource FontMono}" FontSize="10.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                    <TextBlock Text="Clean Mode: Auto-clears WinINet / PAC" FontFamily="{StaticResource FontMono}" FontSize="10.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
+                    </Grid>
+                </Grid>
+
+                <!-- ==================== PAGE 1: SERVERS & IMPORT ==================== -->
+                <Grid x:Name="ServersPage" Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Grid.Row="0" Margin="0,0,0,14">
+                        <TextBlock Text="Servers &amp; Multi-Source Import" FontFamily="{StaticResource FontDisplay}" FontSize="20" FontWeight="Bold"/>
+                        <TextBlock Text="Add extra subscription URLs or paste one/multiple vless://, ss://, trojan://, or vmess:// links right next to your main servers." FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,3,0,0"/>
+                    </StackPanel>
+
+                    <Border Grid.Row="1" Style="{StaticResource CardBorder}" Margin="0,0,0,12" Padding="14">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,7">
+                                <TextBlock Text="ADD SUBSCRIPTION URL OR NODE LINK(S)" Style="{StaticResource SectionLabel}" VerticalAlignment="Center"/>
+                                <TextBlock Text="Auto-detects http(s):// sub or raw node URIs (multi-line supported)" FontFamily="{StaticResource FontMono}" FontSize="10" Foreground="{StaticResource TextMuted}" HorizontalAlignment="Right"/>
+                            </Grid>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="ImportSingleBox" Grid.Column="0" Style="{StaticResource DarkTextBox}" FontFamily="{StaticResource FontMono}" FontSize="11.5" Margin="0,0,8,0" AcceptsReturn="True" MaxHeight="72" VerticalScrollBarVisibility="Auto" ToolTip="Paste one or more vless://, ss://, trojan://, vmess:// links OR an https:// subscription link"/>
+                                <Button x:Name="ImportSingleBtn" Grid.Column="1" Content="+ Add" Style="{StaticResource PrimaryBtn}" Padding="16,8" VerticalAlignment="Top" Click="ImportSingleBtn_Click"/>
+                            </Grid>
+
+                            <ItemsControl x:Name="ExtraSubsList" Margin="0,10,0,0">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Margin="0,0,0,6" Background="{StaticResource BgElevated}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="7" Padding="10,6">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Border Grid.Column="0" Background="#1F6366F1" CornerRadius="4" Padding="6,2" Margin="0,0,8,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="EXTRA SUB" FontFamily="{StaticResource FontMono}" FontSize="9" Foreground="#A5B4FC"/>
+                                                </Border>
+                                                <TextBlock Grid.Column="1" Text="{Binding DisplayText}" FontFamily="{StaticResource FontMono}" FontSize="11" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,10,0"/>
+                                                <Button Grid.Column="2" Content="Remove" Style="{StaticResource GhostBtn}" Padding="8,3" FontSize="10.5" Tag="{Binding Url}" Click="RemoveExtraSubBtn_Click"/>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Grid.Row="2" Style="{StaticResource CardBorder}" Padding="14">
+                        <DockPanel>
+                            <Grid DockPanel.Dock="Top" Margin="0,0,0,10">
+                                <TextBlock x:Name="AllNodesHeaderLabel" Text="ALL AVAILABLE NODES" Style="{StaticResource SectionLabel}" VerticalAlignment="Center"/>
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                    <Button Content="Sync All Sources" Style="{StaticResource GhostBtn}" Padding="10,5" Margin="0,0,8,0" Click="SyncSubBtn_Click"/>
+                                    <Button Content="Test All Pings" Style="{StaticResource GhostBtn}" Padding="10,5" Click="TestAllBtn_Click"/>
+                                </StackPanel>
+                            </Grid>
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <ItemsControl x:Name="FullServersList">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Margin="0,0,4,8" CornerRadius="9" Padding="12,10" Cursor="Hand"
+                                                    Background="{Binding CardBg}" BorderBrush="{Binding CardBorder}" BorderThickness="1"
+                                                    MouseLeftButtonUp="ServerCard_Click" Tag="{Binding Node.Id}">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <Border Grid.Column="0" Width="2.5" CornerRadius="1.5" Background="{Binding IndicatorBrush}" Margin="0,1,10,1"/>
+                                                    <StackPanel Grid.Column="1">
+                                                        <TextBlock Text="{Binding Node.Name}" FontWeight="SemiBold" FontSize="13"/>
+                                                        <TextBlock Text="{Binding DetailLine}" FontFamily="{StaticResource FontMono}" FontSize="11" Foreground="{StaticResource TextSecondary}" Margin="0,3,0,0"/>
+                                                    </StackPanel>
+                                                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <Border Background="{Binding SourceBg}" CornerRadius="4" Padding="6,2.5" Margin="0,0,6,0">
+                                                            <TextBlock Text="{Binding SourceTag}" FontFamily="{StaticResource FontMono}" FontSize="9" Foreground="{Binding SourceFg}"/>
+                                                        </Border>
+                                                        <Border Background="{StaticResource BgElevated}" CornerRadius="4" Padding="7,3" Margin="0,0,10,0">
+                                                            <TextBlock Text="{Binding Node.ProtocolBadge}" FontFamily="{StaticResource FontMono}" FontSize="10" Foreground="{StaticResource TextSecondary}"/>
+                                                        </Border>
+                                                        <TextBlock Text="{Binding PingText}" FontFamily="{StaticResource FontMono}" FontSize="12" Foreground="{Binding PingBrush}" MinWidth="54" TextAlignment="Right"/>
+                                                        <Button Content="×" Style="{StaticResource GhostBtn}" Padding="7,2" FontSize="12" Margin="8,0,0,0" ToolTip="Remove custom node" Visibility="{Binding DeleteVisibility}" Tag="{Binding Node.Id}" Click="RemoveCustomNodeBtn_Click"/>
+                                                    </StackPanel>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </Border>
+                </Grid>
+
+                <!-- ==================== PAGE 2: DIAGNOSTICS & AUTO-FIX ==================== -->
+                <Grid x:Name="LogsPage" Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="1.35*"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="0.75*"/>
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0" Margin="0,0,0,12">
+                        <StackPanel>
+                            <TextBlock Text="Network Doctor &amp; Auto-Fix" FontFamily="{StaticResource FontDisplay}" FontSize="20" FontWeight="Bold"/>
+                            <TextBlock Text="Finds &amp; fixes real Windows issues: stale proxies, clock drift, IPv6/DNS leaks, QUIC/Gemini blocks, and conflicting VPNs." FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <Button x:Name="RunDiagnosisBtn" Content="Run Full Diagnosis" Style="{StaticResource PrimaryBtn}" Padding="13,7" Margin="0,0,8,0" Click="RunDiagnosisBtn_Click"/>
+                            <Button x:Name="FixAllBtn" Content="Fix All" Style="{StaticResource GhostBtn}" Padding="11,7" Margin="0,0,8,0" Click="FixAllBtn_Click" IsEnabled="False"/>
+                            <Button x:Name="RescueNetBtn" Content="Reset Network" Style="{StaticResource GhostBtn}" Padding="11,7" Margin="0,0,8,0" Click="RescueNetBtn_Click" ToolTip="Emergency reset: disconnects VPN, clears proxies/routes, resets DNS to DHCP, flushes Winsock"/>
+                            <Button x:Name="CopyDiagBtn" Content="Copy Report" Style="{StaticResource GhostBtn}" Padding="11,7" Click="CopyDiagReportBtn_Click" ToolTip="Copies a privacy-safe report (no passwords/UUIDs/sub links) for Telegram support"/>
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- VERDICT SUMMARY BANNER (Bilingual English + Persian) -->
+                    <Border x:Name="DiagSummaryBanner" Grid.Row="1" Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="14,11" Margin="0,0,0,10">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Ellipse x:Name="DiagSummaryDot" Width="8.5" Height="8.5" Fill="{StaticResource TextMuted}" VerticalAlignment="Center" Margin="0,0,9,0"/>
+                                    <TextBlock x:Name="DiagSummaryTitle" Text="Click 'Run Full Diagnosis' to find out if it's your PC, ISP, browser, or the server." FontWeight="SemiBold" FontSize="12.8" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                </StackPanel>
+                                <TextBlock x:Name="DiagSummaryFa" Text="برای اینکه دقیق مشخص شود مشکل از ویندوز/مرورگر/اینترنت شماست یا سرور، دکمه Run Full Diagnosis را بزنید." FlowDirection="RightToLeft" FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="17,3,0,0"/>
+                                <TextBlock x:Name="DiagSummaryAction" Text="" FontSize="10.8" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="17,2,0,0" Visibility="Collapsed"/>
+                            </StackPanel>
+                            <TextBlock x:Name="DiagSummaryMeta" Grid.Column="1" Text="15 real checks" FontFamily="{StaticResource FontMono}" FontSize="11" Foreground="{StaticResource TextMuted}" HorizontalAlignment="Right" VerticalAlignment="Top"/>
+                        </Grid>
+                    </Border>
+
+                    <!-- CHECK CARDS -->
+                    <Border Grid.Row="2" Style="{StaticResource CardBorder}" Padding="10" Margin="0,0,0,10">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <ItemsControl x:Name="DiagItemsList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Margin="0,0,4,7" Background="{StaticResource BgElevated}" BorderBrush="{Binding BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12,9">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Border Grid.Column="0" Background="{Binding BadgeBg}" CornerRadius="5" Padding="7,3" VerticalAlignment="Top" Margin="0,1,11,0" MinWidth="46">
+                                                    <TextBlock Text="{Binding BadgeText}" FontFamily="{StaticResource FontMono}" FontSize="9.5" FontWeight="SemiBold" Foreground="{Binding BadgeFg}" HorizontalAlignment="Center"/>
+                                                </Border>
+                                                <StackPanel Grid.Column="1" Margin="0,0,10,0">
+                                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="12.5"/>
+                                                    <TextBlock Text="{Binding Detail}" FontSize="11.2" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                                </StackPanel>
+                                                <Button Grid.Column="2" Content="{Binding FixLabel}" Style="{StaticResource GhostBtn}" Padding="10,5" FontSize="11"
+                                                        VerticalAlignment="Center" Visibility="{Binding FixVisibility}" Tag="{Binding Id}" Click="FixSingleDiagBtn_Click"/>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </Border>
+
+                    <Grid Grid.Row="3" Margin="0,0,0,5">
+                        <TextBlock Text="ENGINE &amp; ROUTE LOGS" Style="{StaticResource SectionLabel}" VerticalAlignment="Center"/>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <Button Content="Force Clean Proxies" Style="{StaticResource GhostBtn}" Padding="8,3" FontSize="10.5" Click="ClearSysProxyBtn_Click" Margin="0,0,6,0"/>
+                            <Button Content="Copy Logs" Style="{StaticResource GhostBtn}" Padding="8,3" FontSize="10.5" Click="CopyLogsBtn_Click"/>
+                        </StackPanel>
+                    </Grid>
+                    <TextBox x:Name="LogsTextBox" Grid.Row="4" Style="{StaticResource DarkTextBox}" IsReadOnly="True" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" FontFamily="{StaticResource FontMono}" FontSize="11"/>
+                </Grid>
+            </Grid>
+            </Grid>
+        </Grid>
+    </Grid>
+</Window>

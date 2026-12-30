@@ -1,0 +1,664 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Security;
+using System.Net.Sockets;
+
+namespace XGate.Core;
+
+/// <summary>
+/// True OS-Level VPN Engine powered by Xray-core + tun2socks v2.7 + Wintun.
+/// Completely independent of Windows Internet Settings (WinINet System Proxy),
+/// WinHTTP, and Proxy Environment Variables. Requires Administrator privileges.
+/// </summary>
+public sealed class TrueVpnEngine : IDisposable
+{
+    public const string TunInterfaceName = "XGate-VPN";
+    private const string TunLocalIp = "198.18.0.1";
+    private const string TunGatewayIp = "198.18.0.2";
+    private const string TunMask = "255.255.255.252";
+
+    private readonly string _assetDir;
+    private readonly string _xrayExe;
+    private readonly string _tun2socksExe;
+    private readonly string _dataDir;
+    private readonly ConcurrentQueue<string> _logs = new();
+    private readonly SemaphoreSlim _opLock = new(1, 1);
+
+    private Process? _xrayProc;
+    private Process? _tunProc;
+    private CancellationTokenSource? _watchdogCts;
+    private string? _bypassServerIp;
+    private string? _strictLockedAlias;
+    private string? _activeUplinkGateway;
+    private long _prevRx;
+    private long _prevTx;
+    private DateTime _prevSampleUtc = DateTime.UtcNow;
+    private int _reconnectAttempts;
+    private bool _disposing;
+
+    public string AssetDir => _assetDir;
+    public bool IsConnected { get; private set; }
+    public bool IsReconnecting { get; private set; }
+    public int ReconnectCount { get; private set; }
+    public ServerNode? ActiveNode { get; private set; }
+    public VpnRouteMode ActiveRouteMode { get; private set; }
+    public string? VerifiedExitIp { get; private set; }
+    public string? ActivePhysicalAlias { get; private set; }
+    public long ConnectedSinceUnix { get; private set; }
+    public long RxBytes { get; private set; }
+    public long TxBytes { get; private set; }
+    public long RxRateBps { get; private set; }
+    public long TxRateBps { get; private set; }
+    public event Action<string>? StatusChanged;
+
+    public TrueVpnEngine()
+    {
+        WindowsNetworkCleaner.StripProcessProxyEnvironment();
+
+        var baseDir = AppContext.BaseDirectory;
+        _assetDir = File.Exists(Path.Combine(baseDir, "xray.exe"))
+            ? baseDir
+            : Path.Combine(baseDir, "assets");
+        _xrayExe = Path.Combine(_assetDir, "xray.exe");
+        _tun2socksExe = Path.Combine(_assetDir, "tun2socks.exe");
+        _dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XGate");
+        Directory.CreateDirectory(_dataDir);
+
+        CleanupOrphanXGateProcesses();
+        CleanupStaleRoutes();
+        if (WindowsNetworkCleaner.IsAdministrator())
+            WindowsNetworkCleaner.RemoveStrictFirewallRules();
+        Log("[Engine] XGate True-VPN initialized (Admin Wintun, Clean Network Enforced).");
+    }
+
+    public List<string> GetRecentLogs() => _logs.ToArray().TakeLast(120).ToList();
+
+    public void Log(string msg)
+    {
+        _logs.Enqueue($"[{DateTime.Now:HH:mm:ss}] {msg}");
+        while (_logs.Count > 180 && _logs.TryDequeue(out _)) { }
+    }
+
+    public void ForceCleanWindowsNetwork(bool clearEnvVars = true)
+    {
+        WindowsNetworkCleaner.ForceCleanNetwork(clearEnvVars: clearEnvVars, disableSmhnr: true, log: Log);
+    }
+
+    public async Task ConnectAsync(ServerNode node, VpnRouteMode routeMode, bool enforceCleanNetwork = true)
+    {
+        await _opLock.WaitAsync();
+        try
+        {
+            DisconnectInternal();
+
+            Log($"[VPN] Connecting {node.Name} ({node.ProtocolBadge}) [{routeMode}]...");
+            StatusChanged?.Invoke($"Preparing {node.Name}…");
+
+            // 1. Force clean Windows network (WinINet Direct, ProxyEnable=0, PAC cleared, WinHTTP reset, Proxy env vars cleared, SMHNR disabled)
+            if (enforceCleanNetwork)
+            {
+                StatusChanged?.Invoke("Cleaning system network…");
+                WindowsNetworkCleaner.ForceCleanNetwork(clearEnvVars: true, disableSmhnr: true, log: Log);
+            }
+
+            // 2. Discover true active physical uplink via kernel GetBestRoute BEFORE altering OS routes
+            var uplink = WindowsNetworkCleaner.GetBestPhysicalUplink(TunInterfaceName);
+            ActivePhysicalAlias = uplink.Alias;
+
+            var serverIp = await ResolveIpv4Async(node.Host);
+            if (IPAddress.TryParse(serverIp, out var sip) && NetworkDoctor.IsIranSinkholeIp(sip))
+                throw new InvalidOperationException($"ISP DNS poisoned '{node.Host}' -> {serverIp}. Open Diagnostics or switch to a numeric IP node.");
+            Log($"[Route] Physical uplink '{uplink.Alias}' (if={uplink.IfIndex}, ip={uplink.LocalIpv4}, gw={uplink.Gateway}) -> Server {serverIp}");
+
+            // 3. Build & validate Xray config (with sockopt.interface bound to physical uplink + DoH dns-out)
+            var activeXrayExe = CoreUpdater.ResolveActiveXrayExe(_assetDir);
+            var activeTunExe = CoreUpdater.ResolveActiveTun2SocksExe(_assetDir);
+            var cfgJson = XrayConfigBuilder.BuildJson(node, routeMode, XrayConfigBuilder.LocalSocksPort, uplink.Alias);
+            var cfgPath = Path.Combine(_dataDir, "active-xray.json");
+            await File.WriteAllTextAsync(cfgPath, cfgJson);
+
+            var testPsi = new ProcessStartInfo(activeXrayExe, $"run -test -c \"{cfgPath}\"")
+            {
+                WorkingDirectory = _assetDir,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            WindowsNetworkCleaner.StripProxyVars(testPsi.Environment);
+            var geoDir = GeoDataManager.ResolveActiveGeoDir(_assetDir);
+            testPsi.Environment["XRAY_LOCATION_ASSET"] = geoDir;
+            using (var tp = Process.Start(testPsi)!)
+            {
+                var err = await tp.StandardError.ReadToEndAsync();
+                await tp.WaitForExitAsync();
+                if (tp.ExitCode != 0)
+                    throw new InvalidOperationException("Xray config validation failed: " + err.Trim());
+            }
+
+            // 4. Start Xray-core and actively wait until 127.0.0.1:20808 accepts TCP connections
+            StatusChanged?.Invoke($"Starting Xray for {node.Name}…");
+            var xPsi = new ProcessStartInfo(activeXrayExe, $"run -c \"{cfgPath}\"")
+            {
+                WorkingDirectory = _assetDir,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            WindowsNetworkCleaner.StripProxyVars(xPsi.Environment);
+            xPsi.Environment["XRAY_LOCATION_ASSET"] = geoDir;
+
+            var xrayErrors = new ConcurrentQueue<string>();
+            _xrayProc = new Process { StartInfo = xPsi };
+            _xrayProc.OutputDataReceived += (_, e) => { if (!string.IsNullOrEmpty(e.Data)) Log("[xray] " + e.Data); };
+            _xrayProc.ErrorDataReceived += (_, e) =>
+            {
+                if (!string.IsNullOrEmpty(e.Data))
+                {
+                    Log("[xray] " + e.Data);
+                    xrayErrors.Enqueue(e.Data);
+                    while (xrayErrors.Count > 5 && xrayErrors.TryDequeue(out string? _)) { }
+                }
+            };
+            _xrayProc.Start();
+            _xrayProc.BeginOutputReadLine();
+            _xrayProc.BeginErrorReadLine();
+
+            bool xrayReady = await WaitForLocalTcpAsync(XrayConfigBuilder.LocalSocksPort, _xrayProc, TimeSpan.FromSeconds(10));
+            if (!xrayReady)
+            {
+                var detail = xrayErrors.Count > 0 ? " Details: " + string.Join(" | ", xrayErrors.ToArray()) : "";
+                var exitMsg = _xrayProc.HasExited ? $"exited with code {_xrayProc.ExitCode}" : "did not bind SOCKS5 port";
+                throw new InvalidOperationException($"Xray-core failed to start ({exitMsg}).{detail}");
+            }
+            Log($"[xray] Listening on 127.0.0.1:{XrayConfigBuilder.LocalSocksPort} (bound outbound -> '{uplink.Alias}').");
+
+            // 5. Start tun2socks v2.7+ Wintun adapter (MTU 1280 matches Iran relay MSS=1280 clamp; generous buffers & UDP timeout stop random stalls/drops!)
+            StatusChanged?.Invoke("Attaching Wintun adapter…");
+            var tunArgs = $"--device tun://{TunInterfaceName} --proxy socks5://127.0.0.1:{XrayConfigBuilder.LocalSocksPort} --mtu 1280 --tcp-sndbuf 4MB --tcp-rcvbuf 4MB --udp-timeout 120s --loglevel warn";
+            var tPsi = new ProcessStartInfo(activeTunExe, tunArgs)
+            {
+                WorkingDirectory = _assetDir,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            WindowsNetworkCleaner.StripProxyVars(tPsi.Environment);
+
+            var tunErrors = new ConcurrentQueue<string>();
+            _tunProc = new Process { StartInfo = tPsi };
+            _tunProc.OutputDataReceived += (_, e) => { if (!string.IsNullOrEmpty(e.Data)) Log("[tun] " + e.Data); };
+            _tunProc.ErrorDataReceived += (_, e) =>
+            {
+                if (!string.IsNullOrEmpty(e.Data))
+                {
+                    Log("[tun] " + e.Data);
+                    tunErrors.Enqueue(e.Data);
+                }
+            };
+            _tunProc.Start();
+            _tunProc.BeginOutputReadLine();
+            _tunProc.BeginErrorReadLine();
+
+            // 6. Wait for Wintun interface XGate-VPN to come up (fail fast if tun2socks crashes)
+            int tunIfIdx = await WaitForTunInterfaceIndexAsync(_tunProc, TimeSpan.FromSeconds(7));
+            if (tunIfIdx <= 0)
+            {
+                var detail = tunErrors.Count > 0 ? " Details: " + string.Join(" | ", tunErrors.Take(2)) : "";
+                throw new InvalidOperationException($"Wintun adapter '{TunInterfaceName}' did not initialize.{detail}");
+            }
+
+            // 7. Give Wintun a short moment to settle, then configure IP, DNS, metric=1, host /32 bypass, and split default routes
+            await Task.Delay(250);
+            var (ipRc, ipOut) = await RunCmdAsync("netsh.exe", $"interface ip set address name=\"{TunInterfaceName}\" static {TunLocalIp} {TunMask}");
+            if (ipRc != 0 && !ipOut.Contains("already", StringComparison.OrdinalIgnoreCase))
+            {
+                await Task.Delay(450);
+                await RunCmdCheckedAsync("netsh.exe", $"interface ip set address name=\"{TunInterfaceName}\" static {TunLocalIp} {TunMask}");
+            }
+            await RunCmdAsync("netsh.exe", $"interface ip set dns name=\"{TunInterfaceName}\" static 1.1.1.1 validate=no");
+            await RunCmdAsync("netsh.exe", $"interface ip add dns name=\"{TunInterfaceName}\" 8.8.8.8 index=2 validate=no");
+            await RunCmdAsync("netsh.exe", $"interface ipv4 set interface \"{TunInterfaceName}\" metric=1");
+
+            // Belt-and-suspenders /32 physical bypass route for the VPN server IP
+            _bypassServerIp = serverIp;
+            await RunCmdAsync("route.exe", $"delete {serverIp}");
+            await RunRouteAddSafeAsync($"{serverIp} mask 255.255.255.255 {uplink.Gateway} metric 1 if {uplink.IfIndex}");
+
+            await RunCmdAsync("route.exe", $"delete 0.0.0.0 mask 128.0.0.0 {TunGatewayIp}");
+            await RunCmdAsync("route.exe", $"delete 128.0.0.0 mask 128.0.0.0 {TunGatewayIp}");
+            await RunRouteAddSafeAsync($"0.0.0.0 mask 128.0.0.0 {TunGatewayIp} metric 1 if {tunIfIdx}");
+            await RunRouteAddSafeAsync($"128.0.0.0 mask 128.0.0.0 {TunGatewayIp} metric 1 if {tunIfIdx}");
+
+            if (routeMode == VpnRouteMode.BypassIran)
+            {
+                // Native OS kernel bypass: Iran IPs (including IDM multi-stream downloads) exit Ethernet/Wi-Fi
+                // directly at MTU 1500 — zero tun2socks/gVisor/xray overhead, and XGate's meter shows only VPN traffic!
+                StatusChanged?.Invoke("Applying direct Iran bypass routes…");
+                var geoIpPath = Path.Combine(geoDir, "geoip.dat");
+                IranRouteManager.InstallRoutes(geoIpPath, uplink.IfIndex, uplink.Gateway, serverIp, Log);
+            }
+
+            if (routeMode == VpnRouteMode.StrictAntiLeak)
+            {
+                WindowsNetworkCleaner.EnableStrictPrivacyLocks(uplink.Alias, Log);
+                _strictLockedAlias = uplink.Alias;
+            }
+            else
+            {
+                await RunCmdAsync("ipconfig.exe", "/flushdns");
+            }
+
+            // 8. Verify live traffic passes through the new OS-level True VPN tunnel (no proxy!) + quick Gemini check
+            StatusChanged?.Invoke("Verifying tunnel exit IP…");
+            var (ok, exitIp, geminiStatus) = await ProbeLiveCleanTunnelAsync();
+            VerifiedExitIp = exitIp;
+
+            IsConnected = true;
+            IsReconnecting = false;
+            ActiveNode = node;
+            ActiveRouteMode = routeMode;
+            _activeUplinkGateway = uplink.Gateway;
+            _reconnectAttempts = 0;
+            ConnectedSinceUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            RxBytes = 0; TxBytes = 0; RxRateBps = 0; TxRateBps = 0;
+            _prevRx = 0; _prevTx = 0; _prevSampleUtc = DateTime.UtcNow;
+            StartWatchdog(node, routeMode);
+
+            if (ok)
+                Log($"[VPN] Connected & Verified! True TUN '{TunInterfaceName}' (if={tunIfIdx}, MTU 1280, KeepAlive 25s/10s, QUIC blocked, Geo={(routeMode == VpnRouteMode.BypassIran ? GeoDataManager.GetActiveGeoSummary(_assetDir) : "Global")}) -> Exit IP: {exitIp ?? "Verified 204"} | Gemini: {geminiStatus}");
+            else
+                Log($"[Warning] Wintun routes are active (if={tunIfIdx}), but node '{node.Name}' did not reply to connectivity probe within 5s. Open Diagnostics → Run Full Diagnosis.");
+        }
+        catch (Exception ex)
+        {
+            Log($"[Error] Connect failed: {ex.Message}");
+            DisconnectInternal();
+            throw;
+        }
+        finally
+        {
+            _opLock.Release();
+        }
+    }
+
+    public async Task DisconnectAsync()
+    {
+        await _opLock.WaitAsync();
+        try
+        {
+            DisconnectInternal();
+        }
+        finally
+        {
+            _opLock.Release();
+        }
+    }
+
+    private void StartWatchdog(ServerNode node, VpnRouteMode routeMode)
+    {
+        StopWatchdog();
+        _watchdogCts = new CancellationTokenSource();
+        var ct = _watchdogCts.Token;
+        _ = Task.Run(async () =>
+        {
+            while (!ct.IsCancellationRequested && !_disposing)
+            {
+                try
+                {
+                    await Task.Delay(2500, ct);
+                    if (ct.IsCancellationRequested || !IsConnected) break;
+
+                    string? reason = null;
+                    if (_xrayProc == null || _xrayProc.HasExited)
+                        reason = $"xray exited ({_xrayProc?.ExitCode})";
+                    else if (_tunProc == null || _tunProc.HasExited)
+                        reason = $"tun2socks exited ({_tunProc?.ExitCode})";
+                    else
+                    {
+                        try
+                        {
+                            var cur = WindowsNetworkCleaner.GetBestPhysicalUplink(TunInterfaceName);
+                            if (!string.Equals(cur.Alias, ActivePhysicalAlias, StringComparison.OrdinalIgnoreCase) ||
+                                !string.Equals(cur.Gateway, _activeUplinkGateway, StringComparison.OrdinalIgnoreCase))
+                            {
+                                reason = $"uplink changed ({ActivePhysicalAlias}/{_activeUplinkGateway} -> {cur.Alias}/{cur.Gateway})";
+                            }
+                        }
+                        catch { /* transient interface flap during sleep/wake */ }
+                    }
+
+                    if (reason == null) continue;
+                    if (_reconnectAttempts >= 5)
+                    {
+                        Log($"[Watchdog] Stopped auto-reconnect after 5 attempts ({reason}).");
+                        StatusChanged?.Invoke("Connection Lost (Retry Manually)");
+                        break;
+                    }
+
+                    _reconnectAttempts++;
+                    ReconnectCount++;
+                    IsReconnecting = true;
+                    int waitSec = _reconnectAttempts switch { 1 => 2, 2 => 4, 3 => 8, _ => 12 };
+                    Log($"[Watchdog] {reason} — auto-recovering in {waitSec}s (attempt {_reconnectAttempts}/5)...");
+                    StatusChanged?.Invoke($"Reconnecting ({_reconnectAttempts}/5)…");
+                    await Task.Delay(TimeSpan.FromSeconds(waitSec), ct);
+                    if (ct.IsCancellationRequested) break;
+
+                    try
+                    {
+                        await ConnectAsync(node, routeMode, enforceCleanNetwork: false);
+                        StatusChanged?.Invoke($"Connected · {node.Name} · Recovered");
+                        break; // ConnectAsync starts a fresh watchdog loop
+                    }
+                    catch (Exception ex)
+                    {
+                        Log($"[Watchdog] Recovery attempt {_reconnectAttempts} failed: {ex.Message}");
+                        IsReconnecting = false;
+                    }
+                }
+                catch (OperationCanceledException) { break; }
+                catch { }
+            }
+        }, ct);
+    }
+
+    private void StopWatchdog()
+    {
+        var cts = _watchdogCts;
+        _watchdogCts = null;
+        if (cts != null)
+        {
+            try { cts.Cancel(); } catch { }
+            cts.Dispose();
+        }
+    }
+
+    private void DisconnectInternal()
+    {
+        StopWatchdog();
+        CleanupStaleRoutes();
+
+        if (!string.IsNullOrWhiteSpace(_strictLockedAlias))
+        {
+            WindowsNetworkCleaner.DisableStrictPrivacyLocks(_strictLockedAlias, restoreBrowserPolicies: true, log: Log);
+            _strictLockedAlias = null;
+        }
+        else if (WindowsNetworkCleaner.IsAdministrator())
+        {
+            WindowsNetworkCleaner.RemoveStrictFirewallRules();
+        }
+
+        if (!string.IsNullOrWhiteSpace(_bypassServerIp))
+        {
+            RunCmdSync("route.exe", $"delete {_bypassServerIp}");
+            _bypassServerIp = null;
+        }
+
+        KillProcess(ref _tunProc);
+        KillProcess(ref _xrayProc);
+
+        if (IsConnected)
+        {
+            RunCmdSync("ipconfig.exe", "/flushdns");
+            Log("[VPN] Disconnected and OS routes restored.");
+        }
+
+        IsConnected = false;
+        IsReconnecting = false;
+        ActiveNode = null;
+        VerifiedExitIp = null;
+        _activeUplinkGateway = null;
+        ConnectedSinceUnix = 0;
+        RxRateBps = 0;
+        TxRateBps = 0;
+    }
+
+    public void SampleStats()
+    {
+        if (!IsConnected) return;
+        try
+        {
+            var nic = NetworkInterface.GetAllNetworkInterfaces()
+                .FirstOrDefault(n => string.Equals(n.Name, TunInterfaceName, StringComparison.OrdinalIgnoreCase));
+            if (nic == null) return;
+            var stats = nic.GetIPStatistics();
+            long rx = stats.BytesReceived;
+            long tx = stats.BytesSent;
+
+            var now = DateTime.UtcNow;
+            double secs = Math.Max(0.2, (now - _prevSampleUtc).TotalSeconds);
+            if (_prevRx > 0 || _prevTx > 0)
+            {
+                RxRateBps = Math.Max(0, (long)((rx - _prevRx) / secs));
+                TxRateBps = Math.Max(0, (long)((tx - _prevTx) / secs));
+            }
+            RxBytes = rx;
+            TxBytes = tx;
+            _prevRx = rx;
+            _prevTx = tx;
+            _prevSampleUtc = now;
+        }
+        catch { }
+    }
+
+    private static async Task<(bool Ok, string? ExitIp, string GeminiStatus)> ProbeLiveCleanTunnelAsync()
+    {
+        try
+        {
+            // Direct socket with UseProxy = false tests the REAL OS Wintun routing table!
+            using var handler = new SocketsHttpHandler
+            {
+                UseProxy = false,
+                Proxy = null,
+                AllowAutoRedirect = false,
+                ConnectTimeout = TimeSpan.FromSeconds(4),
+                SslOptions = new SslClientAuthenticationOptions
+                {
+                    RemoteCertificateValidationCallback = (_, _, _, _) => true
+                }
+            };
+            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(5) };
+
+            string? exitIp = null;
+            bool ok = false;
+            try
+            {
+                var ip = (await http.GetStringAsync("https://api.ipify.org")).Trim();
+                if (IPAddress.TryParse(ip, out _)) { exitIp = ip; ok = true; }
+            }
+            catch { }
+
+            if (!ok)
+            {
+                using var resp = await http.GetAsync("https://www.gstatic.com/generate_204");
+                ok = (int)resp.StatusCode is >= 200 and < 400;
+            }
+
+            string gem = "Not tested";
+            if (ok)
+            {
+                try
+                {
+                    using var gr = await http.GetAsync("https://gemini.google.com/app", HttpCompletionOption.ResponseHeadersRead);
+                    int code = (int)gr.StatusCode;
+                    string loc = gr.Headers.Location?.ToString() ?? "";
+                    gem = code is 200 or 204 ? "OK" :
+                          (loc.Contains("faq", StringComparison.OrdinalIgnoreCase) || loc.Contains("unsupported", StringComparison.OrdinalIgnoreCase))
+                              ? "Region-blocked (switch server)"
+                              : $"HTTP {code}";
+                }
+                catch { gem = "Unreachable (open Diagnostics)"; }
+            }
+            return (ok, exitIp, gem);
+        }
+        catch
+        {
+            return (false, null, "Unreachable");
+        }
+    }
+
+    private void CleanupOrphanXGateProcesses()
+    {
+        foreach (var procName in new[] { "tun2socks", "xray" })
+        {
+            try
+            {
+                foreach (var p in Process.GetProcessesByName(procName))
+                {
+                    try
+                    {
+                        var path = p.MainModule?.FileName;
+                        if (!string.IsNullOrWhiteSpace(path) &&
+                            (path.StartsWith(_assetDir, StringComparison.OrdinalIgnoreCase) ||
+                             path.StartsWith(CoreUpdater.LocalCoreDir, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            p.Kill(entireProcessTree: true);
+                            p.WaitForExit(1500);
+                        }
+                    }
+                    catch { }
+                    finally { p.Dispose(); }
+                }
+            }
+            catch { }
+        }
+    }
+
+    private void CleanupStaleRoutes()
+    {
+        IranRouteManager.RemoveRoutes(Log);
+        RunCmdSync("route.exe", $"delete 0.0.0.0 mask 128.0.0.0 {TunGatewayIp}");
+        RunCmdSync("route.exe", $"delete 128.0.0.0 mask 128.0.0.0 {TunGatewayIp}");
+    }
+
+    private static async Task<string> ResolveIpv4Async(string host)
+    {
+        if (IPAddress.TryParse(host, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork)
+            return ip.ToString();
+        var addrs = await Dns.GetHostAddressesAsync(host);
+        var v4 = addrs.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork)
+                 ?? throw new InvalidOperationException($"Could not resolve IPv4 for '{host}'.");
+        return v4.ToString();
+    }
+
+    private static async Task<bool> WaitForLocalTcpAsync(int port, Process proc, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (proc.HasExited) return false;
+            try
+            {
+                using var cli = new TcpClient();
+                using var cts = new CancellationTokenSource(250);
+                await cli.ConnectAsync(IPAddress.Loopback, port, cts.Token);
+                return true;
+            }
+            catch
+            {
+                await Task.Delay(100);
+            }
+        }
+        return false;
+    }
+
+    private static async Task<int> WaitForTunInterfaceIndexAsync(Process tunProc, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (tunProc.HasExited) return -1;
+            var nic = NetworkInterface.GetAllNetworkInterfaces()
+                .FirstOrDefault(n => string.Equals(n.Name, TunInterfaceName, StringComparison.OrdinalIgnoreCase));
+            if (nic != null)
+            {
+                try { return nic.GetIPProperties().GetIPv4Properties().Index; } catch { }
+            }
+            await Task.Delay(200);
+        }
+        return -1;
+    }
+
+    private static void KillProcess(ref Process? p)
+    {
+        if (p == null) return;
+        try
+        {
+            if (!p.HasExited)
+            {
+                p.Kill(entireProcessTree: true);
+                p.WaitForExit(2500);
+            }
+        }
+        catch { }
+        p.Dispose();
+        p = null;
+    }
+
+    private async Task RunRouteAddSafeAsync(string routeArgs)
+    {
+        var (code, output) = await RunCmdAsync("route.exe", $"add {routeArgs}");
+        if (code != 0 && !output.Contains("already exists", StringComparison.OrdinalIgnoreCase))
+        {
+            Log($"[Error] route.exe add {routeArgs} -> rc={code}: {output}");
+            throw new InvalidOperationException($"OS route command failed (route add {routeArgs}): {output}");
+        }
+    }
+
+    private async Task RunCmdCheckedAsync(string exe, string args)
+    {
+        var (code, output) = await RunCmdAsync(exe, args);
+        if (code != 0)
+        {
+            Log($"[Error] {exe} {args} -> rc={code}: {output}");
+            throw new InvalidOperationException($"OS network command failed ({exe} {args}): {output}");
+        }
+    }
+
+    private static async Task<(int ExitCode, string Output)> RunCmdAsync(string exe, string args)
+    {
+        var psi = new ProcessStartInfo(exe, args)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        WindowsNetworkCleaner.StripProxyVars(psi.Environment);
+        using var p = Process.Start(psi)!;
+        var oTask = p.StandardOutput.ReadToEndAsync();
+        var eTask = p.StandardError.ReadToEndAsync();
+        await p.WaitForExitAsync();
+        var combined = ((await oTask) + " " + (await eTask)).Trim();
+        return (p.ExitCode, combined);
+    }
+
+    private static void RunCmdSync(string exe, string args)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo(exe, args)
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            WindowsNetworkCleaner.StripProxyVars(psi.Environment);
+            using var p = Process.Start(psi)!;
+            p.WaitForExit(3000);
+        }
+        catch { }
+    }
+
+    public void Dispose()
+    {
+        _disposing = true;
+        DisconnectInternal();
+    }
+}
