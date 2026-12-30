@@ -705,7 +705,7 @@ if (WindowsNetworkCleaner.IsAdministrator())
         return stdout;
     }
 
-    _ = RunNetshWfp("wfp set options netevents = ON");
+    _ = RunNetshWfp("wfp set options netevents=ON");
     try
     {
         Assert(WfpKillSwitch.Enable(probeAppExe, ipA, 2053, allowUdpToServer: true, log: Console.WriteLine),
@@ -732,6 +732,7 @@ if (WindowsNetworkCleaner.IsAdministrator())
         // Note: Windows tcpip.sys evaluates UDP at ALE_AUTH_CONNECT_V4 and either returns WSAEACCES OR silently
         // drops the datagram while logging FWPM_NET_EVENT_TYPE_CLASSIFY_DROP in BFE NetEvents.
         bool udp67BlockedByBfe = false;
+        string udp67Diag = "";
         try
         {
             using var udp = new UdpClient();
@@ -745,12 +746,13 @@ if (WindowsNetworkCleaner.IsAdministrator())
         if (!udp67BlockedByBfe)
         {
             await Task.Delay(250);
-            var evXml = RunNetshWfp("wfp show netevents file = - protocol = 17 remoteaddr = 1.1.1.1 remoteport = 67 timewindow = 30");
+            var evXml = RunNetshWfp("wfp show netevents file=- protocol=17 remoteaddr=1.1.1.1 remoteport=67");
+            udp67Diag = evXml.Length > 400 ? evXml[..400] : evXml;
             udp67BlockedByBfe = evXml.Contains("FWPM_NET_EVENT_TYPE_CLASSIFY_DROP", StringComparison.OrdinalIgnoreCase)
                 && evXml.Contains("<remotePort>67</remotePort>", StringComparison.OrdinalIgnoreCase);
         }
         Assert(udp67BlockedByBfe,
-            "LIVE KERNEL BLOCK PROOF: External UDP:67 (DHCP abuse attempt) dropped by BFE (WSAEACCES / CLASSIFY_DROP)");
+            $"LIVE KERNEL BLOCK PROOF: External UDP:67 (DHCP abuse attempt) dropped by BFE (WSAEACCES / CLASSIFY_DROP) [{udp67Diag.Replace('\n', ' ').Replace('\r', ' ')}]");
 
         // KERNEL PACKET-BLOCK PROOF 3: Direct plaintext UDP:53 DNS query to 1.1.1.1 MUST fail & be dropped by BFE!
         bool udp53BlockedByBfe = false;
@@ -773,7 +775,7 @@ if (WindowsNetworkCleaner.IsAdministrator())
         catch (SocketException sex) when (sex.SocketErrorCode is SocketError.AccessDenied or SocketError.TimedOut)
         {
             await Task.Delay(200);
-            var evDns = RunNetshWfp("wfp show netevents file = - protocol = 17 remoteaddr = 1.1.1.1 remoteport = 53 timewindow = 30");
+            var evDns = RunNetshWfp("wfp show netevents file=- protocol=17 remoteaddr=1.1.1.1 remoteport=53");
             udp53BlockedByBfe = sex.SocketErrorCode == SocketError.AccessDenied
                 || evDns.Contains("FWPM_NET_EVENT_TYPE_CLASSIFY_DROP", StringComparison.OrdinalIgnoreCase);
         }
@@ -826,7 +828,7 @@ if (WindowsNetworkCleaner.IsAdministrator())
     finally
     {
         bool removed = WfpKillSwitch.Remove(Console.WriteLine);
-        _ = RunNetshWfp("wfp set options netevents = OFF");
+        _ = RunNetshWfp("wfp set options netevents=OFF");
         Assert(removed, "LIVE NATIVE WFP: WfpKillSwitch.Remove returned verified true");
     }
 
