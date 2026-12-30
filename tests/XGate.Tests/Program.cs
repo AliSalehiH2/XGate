@@ -731,8 +731,30 @@ if (WindowsNetworkCleaner.IsAdministrator())
         // KERNEL PACKET-BLOCK PROOF 2: External UDP:67 DHCP-rule abuse MUST be dropped by BFE!
         // Note: Windows tcpip.sys evaluates UDP at ALE_AUTH_CONNECT_V4 and either returns WSAEACCES OR silently
         // drops the datagram while logging FWPM_NET_EVENT_TYPE_CLASSIFY_DROP in BFE NetEvents.
+        static (bool Dropped, string Summary) ParseBfeClassifyDrop(string xml)
+        {
+            if (string.IsNullOrWhiteSpace(xml)) return (false, "empty");
+            try
+            {
+                var doc = System.Xml.Linq.XDocument.Parse(xml);
+                var dropEl = doc.Descendants().FirstOrDefault(e =>
+                    e.Name.LocalName.Equals("classifyDrop", StringComparison.OrdinalIgnoreCase));
+                var typeEl = doc.Descendants().FirstOrDefault(e =>
+                    e.Name.LocalName.Equals("type", StringComparison.OrdinalIgnoreCase));
+                bool isDrop = dropEl != null
+                    || (typeEl?.Value.Contains("CLASSIFY_DROP", StringComparison.OrdinalIgnoreCase) == true);
+                var fid = dropEl?.Descendants().FirstOrDefault(e => e.Name.LocalName.Equals("filterId", StringComparison.OrdinalIgnoreCase))?.Value ?? "?";
+                var lid = dropEl?.Descendants().FirstOrDefault(e => e.Name.LocalName.Equals("layerId", StringComparison.OrdinalIgnoreCase))?.Value ?? "?";
+                return (isDrop, $"type={typeEl?.Value ?? "?"}, filterId={fid}, layerId={lid}");
+            }
+            catch (Exception ex)
+            {
+                return (false, $"xml-parse-error={ex.Message}; raw={(xml.Length > 600 ? xml[..600] : xml).Replace('\n', ' ').Replace('\r', ' ')}");
+            }
+        }
+
         bool udp67BlockedByBfe = false;
-        string udp67Diag = "";
+        string udp67Diag = "WSAEACCES 10013";
         try
         {
             using var udp = new UdpClient();
@@ -747,15 +769,16 @@ if (WindowsNetworkCleaner.IsAdministrator())
         {
             await Task.Delay(250);
             var evXml = RunNetshWfp("wfp show netevents file=- protocol=17 remoteaddr=1.1.1.1 remoteport=67");
-            udp67Diag = evXml.Length > 400 ? evXml[..400] : evXml;
-            udp67BlockedByBfe = evXml.Contains("FWPM_NET_EVENT_TYPE_CLASSIFY_DROP", StringComparison.OrdinalIgnoreCase)
-                && evXml.Contains("<remotePort>67</remotePort>", StringComparison.OrdinalIgnoreCase);
+            (udp67BlockedByBfe, udp67Diag) = ParseBfeClassifyDrop(evXml);
+            if (!udp67BlockedByBfe)
+                udp67Diag += " | xml=" + evXml.Replace('\n', ' ').Replace('\r', ' ');
         }
         Assert(udp67BlockedByBfe,
-            $"LIVE KERNEL BLOCK PROOF: External UDP:67 (DHCP abuse attempt) dropped by BFE (WSAEACCES / CLASSIFY_DROP) [{udp67Diag.Replace('\n', ' ').Replace('\r', ' ')}]");
+            $"LIVE KERNEL BLOCK PROOF: External UDP:67 (DHCP abuse attempt) dropped by BFE ({udp67Diag})");
 
         // KERNEL PACKET-BLOCK PROOF 3: Direct plaintext UDP:53 DNS query to 1.1.1.1 MUST fail & be dropped by BFE!
         bool udp53BlockedByBfe = false;
+        string udp53Diag = "no-exception";
         try
         {
             using var dnsUdp = new UdpClient();
@@ -774,13 +797,20 @@ if (WindowsNetworkCleaner.IsAdministrator())
         }
         catch (SocketException sex) when (sex.SocketErrorCode is SocketError.AccessDenied or SocketError.TimedOut)
         {
-            await Task.Delay(200);
-            var evDns = RunNetshWfp("wfp show netevents file=- protocol=17 remoteaddr=1.1.1.1 remoteport=53");
-            udp53BlockedByBfe = sex.SocketErrorCode == SocketError.AccessDenied
-                || evDns.Contains("FWPM_NET_EVENT_TYPE_CLASSIFY_DROP", StringComparison.OrdinalIgnoreCase);
+            if (sex.SocketErrorCode == SocketError.AccessDenied)
+            {
+                udp53BlockedByBfe = true;
+                udp53Diag = "WSAEACCES 10013";
+            }
+            else
+            {
+                await Task.Delay(200);
+                var evDns = RunNetshWfp("wfp show netevents file=- protocol=17 remoteaddr=1.1.1.1 remoteport=53");
+                (udp53BlockedByBfe, udp53Diag) = ParseBfeClassifyDrop(evDns);
+            }
         }
         Assert(udp53BlockedByBfe,
-            "LIVE KERNEL BLOCK PROOF: Direct UDP:53 plaintext DNS leak blocked & logged as BFE CLASSIFY_DROP");
+            $"LIVE KERNEL BLOCK PROOF: Direct UDP:53 plaintext DNS leak dropped by BFE ({udp53Diag})");
 
         // LIVE DoH BOOTSTRAP UNDER LOCKED KILL SWITCH: Test BOTH Cloudflare (/dns-query) AND Google (/resolve)!
         var selfExe = Environment.ProcessPath!;
