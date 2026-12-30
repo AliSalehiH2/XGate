@@ -1,4 +1,4 @@
-name: CI
+name: CI & Security Checks
 
 on:
   push:
@@ -7,19 +7,35 @@ on:
     branches: [ main ]
 
 jobs:
-  build-and-test:
+  build-test-and-scan:
     runs-on: windows-latest
     steps:
-      - name: Checkout
+      - name: Checkout (full history for secret scan)
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
 
-      - name: Build solution (Release, treat warnings check)
+      - name: Build solution with Roslyn Security + SecurityCodeScan + SonarAnalyzer
         run: dotnet build XGate.sln -c Release --nologo
 
       - name: Run offline security & compatibility test suite
         run: dotnet run --project tests/XGate.Tests/XGate.Tests.csproj -c Release --no-build
+
+      - name: Check NuGet packages for known CVEs
+        run: dotnet list XGate.sln package --vulnerable --include-transitive
+
+      - name: Install & run Microsoft DevSkim security linter
+        shell: pwsh
+        run: |
+          dotnet tool install --global Microsoft.CST.DevSkim.CLI
+          devskim analyze -I src -g "**/bin/**,**/obj/**" -s Critical,Important,Moderate -f text -E
+
+      - name: Run Gitleaks secret scanner
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

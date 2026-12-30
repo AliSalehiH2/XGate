@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
@@ -147,8 +148,8 @@ public sealed class DiagnosticReport
             "اگر هنوز مشکل دارید روی Copy Report بزنید و گزارش را ارسال کنید.");
     }
 
-    private static readonly Regex Ipv4Regex = new(@"\b(?:\d{1,3}\.){3}\d{1,3}\b", RegexOptions.Compiled);
-    private static readonly Regex Ipv6Regex = new(@"\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{0,4}\b", RegexOptions.Compiled);
+    private static readonly Regex Ipv4Regex = new(@"\b(?:\d{1,3}\.){3}\d{1,3}\b", RegexOptions.Compiled, TimeSpan.FromSeconds(1));
+    private static readonly Regex Ipv6Regex = new(@"\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{0,4}\b", RegexOptions.Compiled, TimeSpan.FromSeconds(1));
 
     public static string RedactSensitiveIps(string text)
     {
@@ -1256,7 +1257,7 @@ public static class NetworkDoctor
         req[0] = 0x00; req[1] = 0x01; // Binding Request
         req[2] = 0x00; req[3] = 0x00; // Message length 0
         req[4] = 0x21; req[5] = 0x12; req[6] = 0xA4; req[7] = 0x42; // RFC 5389 Magic Cookie
-        Random.Shared.NextBytes(req.AsSpan(8, 12));
+        RandomNumberGenerator.Fill(req.AsSpan(8, 12));
 
         using var udp = new UdpClient(AddressFamily.InterNetwork);
         using var tCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -1405,7 +1406,7 @@ public static class NetworkDoctor
 
     private static async Task<(int ExitCode, string Output)> RunCmdAsync(string exe, string args)
     {
-        var psi = new ProcessStartInfo(exe, args)
+        var psi = new ProcessStartInfo(SystemTools.Resolve(exe), args)
         {
             UseShellExecute = false,
             RedirectStandardOutput = true,
@@ -1424,7 +1425,7 @@ public static class NetworkDoctor
     {
         try
         {
-            var psi = new ProcessStartInfo(exe, args)
+            var psi = new ProcessStartInfo(SystemTools.Resolve(exe), args)
             {
                 UseShellExecute = false,
                 RedirectStandardOutput = true,

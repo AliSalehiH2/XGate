@@ -665,7 +665,7 @@ public static class WindowsNetworkCleaner
         try
         {
             var esc = physicalAlias.Replace("'", "''");
-            var psi = new ProcessStartInfo("powershell.exe",
+            var psi = new ProcessStartInfo(SystemTools.PowerShellExe,
                 $"-NoProfile -NonInteractive -Command \"(Get-NetAdapterBinding -Name '{esc}' -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue).Enabled\"")
             {
                 UseShellExecute = false,
@@ -894,7 +894,7 @@ public static class WindowsNetworkCleaner
     {
         try
         {
-            var psi = new ProcessStartInfo(exe, args)
+            var psi = new ProcessStartInfo(SystemTools.Resolve(exe), args)
             {
                 UseShellExecute = false,
                 RedirectStandardOutput = true,

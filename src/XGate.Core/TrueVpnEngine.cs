@@ -19,8 +19,6 @@ public sealed class TrueVpnEngine : IDisposable
     private const string TunMask = "255.255.255.252";
 
     private readonly string _assetDir;
-    private readonly string _xrayExe;
-    private readonly string _tun2socksExe;
     private readonly string _dataDir;
     private readonly ConcurrentQueue<string> _logs = new();
     private readonly SemaphoreSlim _opLock = new(1, 1);
@@ -34,7 +32,6 @@ public sealed class TrueVpnEngine : IDisposable
     private long _prevRx;
     private long _prevTx;
     private DateTime _prevSampleUtc = DateTime.UtcNow;
-    private int _reconnectAttempts;
     private bool _disposing;
     private bool _killSwitchActive;
 
@@ -65,8 +62,6 @@ public sealed class TrueVpnEngine : IDisposable
         _assetDir = File.Exists(Path.Combine(baseDir, "xray.exe"))
             ? baseDir
             : Path.Combine(baseDir, "assets");
-        _xrayExe = Path.Combine(_assetDir, "xray.exe");
-        _tun2socksExe = Path.Combine(_assetDir, "tun2socks.exe");
         _dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XGate");
         Directory.CreateDirectory(_dataDir);
 
@@ -306,7 +301,6 @@ public sealed class TrueVpnEngine : IDisposable
             ActiveNode = node;
             ActiveRouteMode = routeMode;
             _activeUplinkGateway = uplink.Gateway;
-            _reconnectAttempts = 0;
             ConnectedSinceUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             RxBytes = 0; TxBytes = 0; RxRateBps = 0; TxRateBps = 0;
             _prevRx = 0; _prevTx = 0; _prevSampleUtc = DateTime.UtcNow;
@@ -406,7 +400,6 @@ public sealed class TrueVpnEngine : IDisposable
                     bool recovered = await RunReconnectAttemptsAsync(
                         attemptAsync: async (attempt, token) =>
                         {
-                            _reconnectAttempts = attempt;
                             ReconnectCount++;
                             await _opLock.WaitAsync(token);
                             try
@@ -737,7 +730,7 @@ public sealed class TrueVpnEngine : IDisposable
 
     private static async Task<(int ExitCode, string Output)> RunCmdAsync(string exe, string args)
     {
-        var psi = new ProcessStartInfo(exe, args)
+        var psi = new ProcessStartInfo(SystemTools.Resolve(exe), args)
         {
             UseShellExecute = false,
             RedirectStandardOutput = true,
@@ -757,7 +750,7 @@ public sealed class TrueVpnEngine : IDisposable
     {
         try
         {
-            var psi = new ProcessStartInfo(exe, args)
+            var psi = new ProcessStartInfo(SystemTools.Resolve(exe), args)
             {
                 UseShellExecute = false,
                 RedirectStandardOutput = true,

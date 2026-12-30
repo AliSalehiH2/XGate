@@ -153,7 +153,7 @@ try {{
 
         Process.Start(new ProcessStartInfo
         {
-            FileName = "powershell.exe",
+            FileName = SystemTools.PowerShellExe,
             Arguments = $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{scriptPath}\"",
             UseShellExecute = true,
             Verb = "runas",

@@ -1,0 +1,34 @@
+root = true
+
+[*.cs]
+# Escalate genuine security analyzer rules to build errors so regressions fail CI immediately
+dotnet_diagnostic.SCS0001.severity = error
+dotnet_diagnostic.SCS0005.severity = error
+dotnet_diagnostic.SCS0006.severity = error
+dotnet_diagnostic.SCS0007.severity = error
+dotnet_diagnostic.SCS0010.severity = error
+dotnet_diagnostic.SCS0011.severity = error
+dotnet_diagnostic.SCS0018.severity = error
+dotnet_diagnostic.SCS0028.severity = error
+dotnet_diagnostic.CA5350.severity = error
+dotnet_diagnostic.CA5351.severity = error
+dotnet_diagnostic.CA5359.severity = error
+dotnet_diagnostic.CA5364.severity = error
+dotnet_diagnostic.CA5386.severity = error
+dotnet_diagnostic.CA5397.severity = error
+dotnet_diagnostic.CA5398.severity = error
+dotnet_diagnostic.CA5399.severity = error
+dotnet_diagnostic.CA5400.severity = error
+dotnet_diagnostic.S4036.severity = error
+dotnet_diagnostic.S4830.severity = error
+dotnet_diagnostic.S6444.severity = error
+dotnet_diagnostic.S2077.severity = error
+dotnet_diagnostic.S2612.severity = error
+
+# Silence benign style/noisy rules that flag VPN internals (e.g. 198.18.0.1 TUN IP, GitHub release URLs, best-effort cleanup catches)
+dotnet_diagnostic.S1313.severity = none
+dotnet_diagnostic.S1075.severity = none
+dotnet_diagnostic.S2486.severity = none
+dotnet_diagnostic.S108.severity = none
+dotnet_diagnostic.S101.severity = none
+dotnet_diagnostic.S2479.severity = none

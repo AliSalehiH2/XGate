@@ -318,7 +318,7 @@ public static class CoreUpdater
             if (!string.IsNullOrEmpty(dgstUrl))
             {
                 var dgst = await http.GetStringAsync(dgstUrl, ct);
-                var m = Regex.Match(dgst, @"SHA2-256=\s*([0-9a-fA-F]{64})");
+                var m = Regex.Match(dgst, @"SHA2-256=\s*([0-9a-fA-F]{64})", RegexOptions.None, TimeSpan.FromSeconds(1));
                 if (m.Success) expectedSha = m.Groups[1].Value.ToLowerInvariant();
             }
         }
@@ -534,7 +534,7 @@ public static class CoreUpdater
     {
         if (!File.Exists(exePath)) return "missing";
         var (_, txt) = RunTool(exePath, "version", null, 4_000);
-        var m = Regex.Match(txt, @"Xray\s+(\d+\.\d+\.\d+)");
+        var m = Regex.Match(txt, @"Xray\s+(\d+\.\d+\.\d+)", RegexOptions.None, TimeSpan.FromSeconds(1));
         return m.Success ? m.Groups[1].Value : "unknown";
     }
 
@@ -542,7 +542,7 @@ public static class CoreUpdater
     {
         if (!File.Exists(exePath)) return "missing";
         var (_, txt) = RunTool(exePath, "--version", null, 4_000);
-        var m = Regex.Match(txt, @"tun2socks[- ]v?(\d+\.\d+\.\d+)");
+        var m = Regex.Match(txt, @"tun2socks[- ]v?(\d+\.\d+\.\d+)", RegexOptions.None, TimeSpan.FromSeconds(1));
         return m.Success ? m.Groups[1].Value : "unknown";
     }
 
