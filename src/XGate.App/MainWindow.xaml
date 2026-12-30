@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         Title="XGate"
-        Width="340" Height="515" MinWidth="320" MinHeight="480"
+        Width="356" Height="545" MinWidth="336" MinHeight="500"
         WindowStartupLocation="CenterScreen"
         WindowStyle="None"
         ResizeMode="CanResizeWithGrip"
@@ -173,94 +173,101 @@
             </Grid.ColumnDefinitions>
 
             <!-- LEFT SIDEBAR -->
-            <Border x:Name="SidebarPanel" Grid.Column="0" Background="{StaticResource BgSidebar}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,0,1,0" Padding="12,16">
-                <DockPanel>
-                    <StackPanel DockPanel.Dock="Top">
-                        <TextBlock Text="VPN CLIENT" Style="{StaticResource SectionLabel}" Margin="10,0,0,7"/>
+            <Border x:Name="SidebarPanel" Grid.Column="0" Background="{StaticResource BgSidebar}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,0,1,0" Padding="12,14">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
 
-                        <Button x:Name="NavHomeBtn" Style="{StaticResource NavBtn}" Click="NavBtn_Click" Tag="Home">
-                            <StackPanel Orientation="Horizontal">
-                                <Path Data="M 12 2 V 11 M 17.6 5.6 A 8 8 0 1 1 6.4 5.6"
-                                      Width="15" Height="15" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Margin="0,0,10,0"/>
-                                <TextBlock Text="Quick Connect" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-                            </StackPanel>
-                        </Button>
+                    <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,0,0,8">
+                        <StackPanel>
+                            <TextBlock Text="VPN CLIENT" Style="{StaticResource SectionLabel}" Margin="10,0,0,6"/>
 
-                        <Button x:Name="NavServersBtn" Style="{StaticResource NavBtn}" Click="NavBtn_Click" Tag="Servers">
-                            <StackPanel Orientation="Horizontal">
-                                <Path Data="M 4 6 H 20 V 10 H 4 Z M 4 14 H 20 V 18 H 4 Z M 7 8 H 7.01 M 7 16 H 7.01"
-                                      Width="15" Height="15" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Margin="0,0,10,0"/>
-                                <TextBlock Text="Servers &amp; Import" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-                            </StackPanel>
-                        </Button>
+                            <Button x:Name="NavHomeBtn" Style="{StaticResource NavBtn}" Click="NavBtn_Click" Tag="Home">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Data="M 12 2 V 11 M 17.6 5.6 A 8 8 0 1 1 6.4 5.6"
+                                          Width="15" Height="15" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Margin="0,0,10,0"/>
+                                    <TextBlock Text="Quick Connect" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                </StackPanel>
+                            </Button>
 
-                        <Button x:Name="NavLogsBtn" Style="{StaticResource NavBtn}" Click="NavBtn_Click" Tag="Logs">
-                            <StackPanel Orientation="Horizontal">
-                                <Path Data="M 4 6 L 9 11 L 4 16 M 11 16 H 20"
-                                      Width="15" Height="15" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Margin="0,0,10,0"/>
-                                <TextBlock Text="Diagnostics" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-                            </StackPanel>
-                        </Button>
+                            <Button x:Name="NavServersBtn" Style="{StaticResource NavBtn}" Click="NavBtn_Click" Tag="Servers">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Data="M 4 6 H 20 V 10 H 4 Z M 4 14 H 20 V 18 H 4 Z M 7 8 H 7.01 M 7 16 H 7.01"
+                                          Width="15" Height="15" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Margin="0,0,10,0"/>
+                                    <TextBlock Text="Servers &amp; Import" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                </StackPanel>
+                            </Button>
 
-                        <TextBlock Text="PROTECTION" Style="{StaticResource SectionLabel}" Margin="10,16,0,7"/>
+                            <Button x:Name="NavLogsBtn" Style="{StaticResource NavBtn}" Click="NavBtn_Click" Tag="Logs">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Data="M 4 6 L 9 11 L 4 16 M 11 16 H 20"
+                                          Width="15" Height="15" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Margin="0,0,10,0"/>
+                                    <TextBlock Text="Diagnostics" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                </StackPanel>
+                            </Button>
 
-                        <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="11,9" Margin="2,0,2,0">
-                            <StackPanel>
-                                <Grid>
-                                    <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
-                                        <TextBlock Text="⚡ Turbo Fast Mode" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource StatusAmber}"/>
-                                        <TextBlock Text="Fast connect · no KS/cleanup" FontSize="9.5" Foreground="{StaticResource TextMuted}"/>
-                                    </StackPanel>
-                                    <CheckBox x:Name="TurboModeToggle" Style="{StaticResource PillToggleStyle}" HorizontalAlignment="Right" VerticalAlignment="Center" IsChecked="False"
-                                              ToolTip="Opt-in fast/direct mode (disabled by default): skips WFP Kill Switch, IPv6/firewall rules, Windows proxy cleanup, and blocking exit probes for instant connect/switch, MTU 1420 + 4MB buffers, and QUIC/HTTP3. Turn OFF for full Kill Switch &amp; leak protection."
-                                              Checked="TurboModeToggle_Changed" Unchecked="TurboModeToggle_Changed"/>
-                                </Grid>
-                                <Border Height="1" Background="{StaticResource BorderSubtle}" Margin="0,8,0,8"/>
-                                <Grid x:Name="KillSwitchRow">
-                                    <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
-                                        <TextBlock Text="Kill Switch (WFP)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                                        <TextBlock Text="Fail-closed Global/Strict" FontSize="9.5" Foreground="{StaticResource TextMuted}"/>
-                                    </StackPanel>
-                                    <CheckBox x:Name="KillSwitchToggle" Style="{StaticResource PillToggleStyle}" HorizontalAlignment="Right" VerticalAlignment="Center" IsChecked="True"
-                                              ToolTip="Native Windows WFP Kill Switch (allows only xray.exe -> active server IP:port; blocks all other non-tunnel traffic fail-closed)"
-                                              Checked="KillSwitchToggle_Changed" Unchecked="KillSwitchToggle_Changed"/>
-                                </Grid>
-                                <Border Height="1" Background="{StaticResource BorderSubtle}" Margin="0,8,0,8"/>
-                                <Grid x:Name="BlockQuicRow">
-                                    <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
-                                        <TextBlock Text="Block QUIC (UDP:443)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                                        <TextBlock Text="Off = HTTP/3 on UDP nodes" FontSize="9.5" Foreground="{StaticResource TextMuted}"/>
-                                    </StackPanel>
-                                    <CheckBox x:Name="BlockQuicToggle" Style="{StaticResource PillToggleStyle}" HorizontalAlignment="Right" VerticalAlignment="Center" IsChecked="True"
-                                              ToolTip="Block UDP:443 so browsers use TCP HTTP/2. Turn off for faster HTTP/3 on UDP-capable Shadowsocks-2022 nodes."
-                                              Checked="BlockQuicToggle_Changed" Unchecked="BlockQuicToggle_Changed"/>
-                                </Grid>
-                            </StackPanel>
-                        </Border>
-                    </StackPanel>
+                            <TextBlock Text="PROTECTION" Style="{StaticResource SectionLabel}" Margin="10,12,0,6"/>
+
+                            <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="10,8" Margin="2,0,2,0">
+                                <StackPanel>
+                                    <Grid>
+                                        <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
+                                            <TextBlock Text="⚡ Turbo Fast" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource StatusAmber}"/>
+                                            <TextBlock Text="Instant · skips KS/cleanup" FontSize="9.5" Foreground="{StaticResource TextMuted}"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="TurboModeToggle" Style="{StaticResource PillToggleStyle}" HorizontalAlignment="Right" VerticalAlignment="Center" IsChecked="False"
+                                                  ToolTip="Opt-in fast/direct mode (disabled by default): skips WFP Kill Switch, IPv6/firewall rules, Windows proxy cleanup, and blocking exit probes for instant connect/switch, MTU 1420 + 4MB buffers, and QUIC/HTTP3. Turn OFF for full Kill Switch &amp; leak protection."
+                                                  Checked="TurboModeToggle_Changed" Unchecked="TurboModeToggle_Changed"/>
+                                    </Grid>
+                                    <Border Height="1" Background="{StaticResource BorderSubtle}" Margin="0,7,0,7"/>
+                                    <Grid x:Name="KillSwitchRow">
+                                        <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
+                                            <TextBlock Text="Kill Switch (WFP)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                            <TextBlock Text="Fail-closed Global/Strict" FontSize="9.5" Foreground="{StaticResource TextMuted}"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="KillSwitchToggle" Style="{StaticResource PillToggleStyle}" HorizontalAlignment="Right" VerticalAlignment="Center" IsChecked="True"
+                                                  ToolTip="Native Windows WFP Kill Switch (allows only xray.exe -> active server IP:port; blocks all other non-tunnel traffic fail-closed)"
+                                                  Checked="KillSwitchToggle_Changed" Unchecked="KillSwitchToggle_Changed"/>
+                                    </Grid>
+                                    <Border Height="1" Background="{StaticResource BorderSubtle}" Margin="0,7,0,7"/>
+                                    <Grid x:Name="BlockQuicRow">
+                                        <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
+                                            <TextBlock Text="Block QUIC" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                            <TextBlock Text="Off = HTTP/3 UDP:443" FontSize="9.5" Foreground="{StaticResource TextMuted}"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="BlockQuicToggle" Style="{StaticResource PillToggleStyle}" HorizontalAlignment="Right" VerticalAlignment="Center" IsChecked="True"
+                                                  ToolTip="Block UDP:443 so browsers use TCP HTTP/2. Turn off for faster HTTP/3 on UDP-capable Shadowsocks-2022 nodes."
+                                                  Checked="BlockQuicToggle_Changed" Unchecked="BlockQuicToggle_Changed"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
 
                     <!-- ADMIN / SYSTEM FOOTER -->
-                    <StackPanel DockPanel.Dock="Bottom" VerticalAlignment="Bottom">
-                        <Border x:Name="UpdateBannerBox" Background="#16211F" BorderBrush="#4010B981" BorderThickness="1" CornerRadius="10" Padding="11" Margin="0,0,0,8" Visibility="Collapsed">
+                    <StackPanel Grid.Row="1" VerticalAlignment="Bottom">
+                        <Border x:Name="UpdateBannerBox" Background="#16211F" BorderBrush="#4010B981" BorderThickness="1" CornerRadius="10" Padding="10" Margin="0,0,0,8" Visibility="Collapsed">
                             <StackPanel>
-                                <TextBlock x:Name="UpdateBannerTitle" Text="Update Available" FontWeight="SemiBold" FontSize="11.5" Foreground="{StaticResource StatusGreen}"/>
-                                <TextBlock x:Name="UpdateBannerDetail" Text="A newer version is ready." FontSize="10.5" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,7" TextWrapping="Wrap"/>
-                                <Button x:Name="InstallUpdateBtn" Content="Download &amp; Install" Style="{StaticResource PrimaryBtn}" Padding="8,5" FontSize="11" Click="InstallUpdateBtn_Click"/>
+                                <TextBlock x:Name="UpdateBannerTitle" Text="Update Available" FontWeight="SemiBold" FontSize="11.5" Foreground="{StaticResource StatusGreen}" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock x:Name="UpdateBannerDetail" Text="A newer version is ready." FontSize="10" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,6" TextWrapping="Wrap"/>
+                                <Button x:Name="InstallUpdateBtn" Content="Update &amp; Restart" Style="{StaticResource PrimaryBtn}" Padding="8,5" FontSize="11" Click="InstallUpdateBtn_Click"/>
                             </StackPanel>
                         </Border>
 
-                        <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="12">
+                        <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="11,10">
                             <StackPanel>
                                 <StackPanel Orientation="Horizontal">
                                     <Ellipse x:Name="AdminDot" Width="7" Height="7" Fill="{StaticResource StatusGreen}" VerticalAlignment="Center" Margin="0,0,6,0"/>
                                     <TextBlock x:Name="AdminStateText" Text="Admin TUN Ready" FontWeight="SemiBold" FontSize="12"/>
                                 </StackPanel>
-                                <TextBlock x:Name="CleanNetStatusText" Text="Clean Network Enforced" FontSize="11" Foreground="{StaticResource TextMuted}" Margin="0,4,0,6" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock x:Name="CleanNetStatusText" Text="Clean Network Enforced" FontSize="10.5" Foreground="{StaticResource TextMuted}" Margin="0,3,0,6" TextTrimming="CharacterEllipsis"/>
                                 <Grid Margin="0,0,0,3">
-                                    <TextBlock x:Name="AppVersionText" Text="v1.5.2" FontFamily="{StaticResource FontMono}" FontSize="10" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="AppVersionText" Text="v1.6.8" FontFamily="{StaticResource FontMono}" FontSize="10" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
                                     <Button x:Name="CheckUpdatesBtn" Content="Check Updates" Style="{StaticResource GhostBtn}" Padding="7,3" FontSize="10" HorizontalAlignment="Right" Click="CheckUpdatesBtn_Click"/>
                                 </Grid>
-                                <TextBlock x:Name="CoreGeoVersionText" Text="Xray · IR rules" FontFamily="{StaticResource FontMono}" FontSize="9.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,6" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock x:Name="CoreGeoVersionText" Text="Xray · IR rules" FontFamily="{StaticResource FontMono}" FontSize="9.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,4" TextTrimming="CharacterEllipsis"/>
                                 <Border x:Name="StaleProxyBox" Background="#251A12" BorderBrush="#40F59E0B" BorderThickness="1" CornerRadius="7" Padding="8" Visibility="Collapsed">
                                     <StackPanel>
                                         <TextBlock x:Name="StaleProxyDetailText" Text="Windows Proxy Active" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource StatusAmber}" TextTrimming="CharacterEllipsis"/>
@@ -270,7 +277,7 @@
                             </StackPanel>
                         </Border>
                     </StackPanel>
-                </DockPanel>
+                </Grid>
             </Border>
 
             <!-- CONTENT STAGE -->
@@ -293,10 +300,20 @@
                             <RowDefinition x:Name="HomeServersRow" Height="0"/>
                         </Grid.RowDefinitions>
 
-                        <!-- LEFT/TOP: 1-TAP POWER ORB -->
+                        <!-- LEFT/TOP: 1-TAP POWER ORB (Full: centered hero | Compact: Windscribe horizontal banner) -->
                         <Border x:Name="HeroOrbCard" Grid.Row="0" Grid.Column="0" Margin="0,0,14,0" Style="{StaticResource CardBorder}" CornerRadius="14" Padding="20,10" ClipToBounds="False">
-                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" ClipToBounds="False">
-                                <Viewbox x:Name="OrbViewbox" Width="290" Height="290" Stretch="Uniform" HorizontalAlignment="Center">
+                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Stretch" ClipToBounds="False">
+                                <Grid x:Name="HeroInnerGrid" HorizontalAlignment="Stretch" ClipToBounds="False">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+
+                                    <Viewbox x:Name="OrbViewbox" Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="2" Width="250" Height="250" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <Grid Width="290" Height="290" HorizontalAlignment="Center" ClipToBounds="False" Cursor="Hand" MouseLeftButtonUp="HeroOrb_Click" ToolTip="Click to Connect or Disconnect True VPN">
                                     <!-- Pre-baked wide uncropped emerald/gold/crimson ambient bloom (zero runtime BlurEffect, alpha=0 at border!) -->
                                     <Image x:Name="OrbBloom"
@@ -427,15 +444,20 @@
                                 </Grid>
                                 </Viewbox>
 
-                                <TextBlock x:Name="HeroTitleText" Text="Tap to Connect" FontFamily="{StaticResource FontDisplay}" FontSize="22" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,-22,0,3"/>
-                                <TextBlock x:Name="HeroSubtitleText" Text="Paste your subscription link on the right to begin" FontFamily="{StaticResource FontMono}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="360"/>
-                                <Border x:Name="KillSwitchReleaseBox" Margin="0,10,0,0" Background="#2B1418" BorderBrush="#66EF4444" BorderThickness="1" CornerRadius="9" Padding="10,7" MaxWidth="360" Visibility="Collapsed">
+                                    <StackPanel x:Name="HeroTextStack" Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <TextBlock x:Name="HeroTitleText" Text="Tap to Connect" FontFamily="{StaticResource FontDisplay}" FontSize="22" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,-18,0,3" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock x:Name="HeroSubtitleText" Text="Paste your subscription link on the right to begin" FontFamily="{StaticResource FontMono}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="360"/>
+                                        <TextBlock x:Name="HeroCompactSpeedText" Text="↓ 0 B/s · ↑ 0 B/s · 00:00:00" FontFamily="{StaticResource FontMono}" FontSize="10" Foreground="{StaticResource TextMuted}" HorizontalAlignment="Left" Margin="0,4,0,0" Visibility="Collapsed"/>
+                                    </StackPanel>
+                                </Grid>
+
+                                <Border x:Name="KillSwitchReleaseBox" Margin="0,8,0,0" Background="#2B1418" BorderBrush="#66EF4444" BorderThickness="1" CornerRadius="9" Padding="10,6" MaxWidth="360" Visibility="Collapsed">
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                                         <TextBlock Text="Traffic locked by Kill Switch" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource StatusRed}" VerticalAlignment="Center" Margin="0,0,10,0"/>
                                         <Button x:Name="ReleaseKillSwitchBtn" Content="Release Kill Switch" Style="{StaticResource GhostBtn}" Padding="9,4" FontSize="10.5" Foreground="{StaticResource StatusRed}" Click="ReleaseKillSwitchBtn_Click"/>
                                     </StackPanel>
                                 </Border>
-                                <Border x:Name="HeroTriageBox" Margin="0,12,0,0" Background="#251A12" BorderBrush="#55F59E0B" BorderThickness="1" CornerRadius="9" Padding="11,8" MaxWidth="380" Visibility="Collapsed">
+                                <Border x:Name="HeroTriageBox" Margin="0,8,0,0" Background="#251A12" BorderBrush="#55F59E0B" BorderThickness="1" CornerRadius="9" Padding="10,7" MaxWidth="380" Visibility="Collapsed">
                                     <StackPanel>
                                         <TextBlock x:Name="HeroTriageTitle" FontWeight="SemiBold" FontSize="11.5" Foreground="{StaticResource StatusAmber}" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center"/>
                                         <TextBlock x:Name="HeroTriageFa" FontSize="11" Foreground="{StaticResource TextSecondary}" FlowDirection="RightToLeft" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center" Margin="0,2,0,6"/>
@@ -482,7 +504,7 @@
                                     <ItemsControl x:Name="HomeServersList">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
-                                                <Border Margin="0,0,4,8" CornerRadius="9" Padding="12,10" Cursor="Hand"
+                                                <Border Margin="0,0,4,6" CornerRadius="9" Padding="10,8" Cursor="Hand"
                                                         Background="{Binding CardBg}" BorderBrush="{Binding CardBorder}" BorderThickness="1"
                                                         MouseLeftButtonUp="ServerCard_Click" Tag="{Binding Node.Id}">
                                                     <Grid>
@@ -560,7 +582,7 @@
                                 <StackPanel x:Name="FullRouteDetailsPanel" DockPanel.Dock="Top">
                                     <TextBlock x:Name="RouteModeDetailLine1" Text="TUN: XGate-VPN · MTU 1360" FontFamily="{StaticResource FontMono}" FontSize="10.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
                                     <TextBlock x:Name="RouteModeDetailLine2" Text="DNS: DoH 1.1.1.1 / 8.8.8.8 · QUIC off" FontFamily="{StaticResource FontMono}" FontSize="10.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
-                                    <TextBlock Text="Clean Mode: Auto-clears WinINet / PAC" FontFamily="{StaticResource FontMono}" FontSize="10.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                    <TextBlock x:Name="RouteModeDetailLine3" Text="Clean Mode: Auto-clears WinINet / PAC" FontFamily="{StaticResource FontMono}" FontSize="10.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
                                 </StackPanel>
 
                                 <!-- Compact-Mode Windscribe-style protection & live-stats footer -->
@@ -590,10 +612,10 @@
                                     </Grid>
                                     <Border Height="1" Background="{StaticResource BorderSubtle}" Margin="0,0,0,6"/>
                                     <Grid>
-                                        <TextBlock x:Name="CompactStatsText" Text="↓ 0 B/s · ↑ 0 B/s · 00:00:00" FontFamily="{StaticResource FontMono}" FontSize="10" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="CompactVersionText" Text="v1.6.8" FontFamily="{StaticResource FontMono}" FontSize="10" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                                            <Button Content="Update" Style="{StaticResource GhostBtn}" Padding="6,2.5" FontSize="9.5" Margin="0,0,4,0" Click="CheckUpdatesBtn_Click"/>
-                                            <Button Content="Doctor" Style="{StaticResource GhostBtn}" Padding="6,2.5" FontSize="9.5" Click="OpenDoctorBtn_Click"/>
+                                            <Button x:Name="CompactUpdateBtn" Content="Update" Style="{StaticResource GhostBtn}" Padding="8,3" FontSize="10" Margin="0,0,5,0" Click="CompactUpdateBtn_Click"/>
+                                            <Button Content="Doctor" Style="{StaticResource GhostBtn}" Padding="8,3" FontSize="10" Click="OpenDoctorBtn_Click"/>
                                         </StackPanel>
                                     </Grid>
                                 </StackPanel>

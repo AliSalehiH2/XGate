@@ -277,6 +277,7 @@ public partial class MainWindow : Window
             NavBtn_Click(NavHomeBtn, new RoutedEventArgs());
             RedrawSparkline();
             AppVersionText.Text = $"v{UpdateChecker.CurrentVersion}";
+            CompactVersionText.Text = $"v{UpdateChecker.CurrentVersion}";
             RefreshCoreGeoBadge();
             if (!string.IsNullOrWhiteSpace(StateStore.LastLoadWarning))
             {
@@ -321,6 +322,17 @@ public partial class MainWindow : Window
         ApplyLayoutMode(!_state.CompactMode, saveState: true);
     }
 
+    private void CenterWithinWorkArea(double targetWidth, double targetHeight)
+    {
+        var wa = SystemParameters.WorkArea;
+        double w = Math.Min(targetWidth, Math.Max(MinWidth, wa.Width - 24));
+        double h = Math.Min(targetHeight, Math.Max(MinHeight, wa.Height - 24));
+        Width = w;
+        Height = h;
+        Left = wa.Left + Math.Max(0, (wa.Width - w) / 2.0);
+        Top = wa.Top + Math.Max(0, (wa.Height - h) / 2.0);
+    }
+
     private void ApplyLayoutMode(bool compact, bool saveState)
     {
         _state.CompactMode = compact;
@@ -329,10 +341,9 @@ public partial class MainWindow : Window
         if (compact)
         {
             if (WindowState == WindowState.Maximized) WindowState = WindowState.Normal;
-            MinWidth = 320;
-            MinHeight = 480;
-            Width = 340;
-            Height = 515;
+            MinWidth = 336;
+            MinHeight = 500;
+            CenterWithinWorkArea(356, 545);
 
             SidebarCol.Width = new GridLength(0);
             SidebarPanel.Visibility = Visibility.Collapsed;
@@ -340,31 +351,46 @@ public partial class MainWindow : Window
             HeaderStatusPill.Visibility = Visibility.Collapsed;
             MaximizeBtn.Visibility = Visibility.Collapsed;
             ViewModeBtn.Content = "Full";
-            ViewModeBtn.ToolTip = "Expand to Full Dashboard view";
+            ViewModeBtn.ToolTip = "Expand to classic Full Dashboard view";
 
-            ContentStageGrid.Margin = new Thickness(9, 8, 9, 8);
-            HomeTopGrid.Margin = new Thickness(0, 0, 0, 6);
+            ContentStageGrid.Margin = new Thickness(10, 8, 10, 8);
+            HomeTopGrid.Margin = new Thickness(0, 0, 0, 7);
             HomeOrbCol.Width = new GridLength(1, GridUnitType.Star);
             HomeServersCol.Width = new GridLength(0);
             HomeOrbRow.Height = GridLength.Auto;
             HomeServersRow.Height = new GridLength(1, GridUnitType.Star);
 
+            // Windscribe-inspired horizontal top hero banner (status/server/speed on left, crisp 98px orb on right)
             System.Windows.Controls.Grid.SetRow(HeroOrbCard, 0);
             System.Windows.Controls.Grid.SetColumn(HeroOrbCard, 0);
             System.Windows.Controls.Grid.SetColumnSpan(HeroOrbCard, 2);
-            HeroOrbCard.Margin = new Thickness(0, 0, 0, 6);
-            HeroOrbCard.Padding = new Thickness(8, 2, 8, 6);
-            OrbViewbox.Width = 134;
-            OrbViewbox.Height = 134;
-            HeroTitleText.FontSize = 15.5;
-            HeroTitleText.Margin = new Thickness(0, -6, 0, 1);
-            HeroSubtitleText.FontSize = 9.5;
-            HeroSubtitleText.MaxWidth = 290;
+            HeroOrbCard.Margin = new Thickness(0, 0, 0, 7);
+            HeroOrbCard.Padding = new Thickness(14, 6, 10, 6);
+
+            System.Windows.Controls.Grid.SetRow(OrbViewbox, 0);
+            System.Windows.Controls.Grid.SetColumn(OrbViewbox, 1);
+            System.Windows.Controls.Grid.SetColumnSpan(OrbViewbox, 1);
+            OrbViewbox.HorizontalAlignment = System.Windows.HorizontalAlignment.Right;
+            OrbViewbox.Width = 98;
+            OrbViewbox.Height = 98;
+
+            System.Windows.Controls.Grid.SetRow(HeroTextStack, 0);
+            System.Windows.Controls.Grid.SetColumn(HeroTextStack, 0);
+            System.Windows.Controls.Grid.SetColumnSpan(HeroTextStack, 1);
+            HeroTextStack.HorizontalAlignment = System.Windows.HorizontalAlignment.Left;
+            HeroTextStack.Margin = new Thickness(0, 0, 8, 0);
+            HeroTitleText.HorizontalAlignment = System.Windows.HorizontalAlignment.Left;
+            HeroTitleText.FontSize = 16.5;
+            HeroTitleText.Margin = new Thickness(0, 0, 0, 2);
+            HeroSubtitleText.HorizontalAlignment = System.Windows.HorizontalAlignment.Left;
+            HeroSubtitleText.FontSize = 10.5;
+            HeroSubtitleText.MaxWidth = 200;
+            HeroCompactSpeedText.Visibility = Visibility.Visible;
 
             System.Windows.Controls.Grid.SetRow(ServersCard, 1);
             System.Windows.Controls.Grid.SetColumn(ServersCard, 0);
             System.Windows.Controls.Grid.SetColumnSpan(ServersCard, 2);
-            ServersCard.Padding = new Thickness(9, 7, 9, 6);
+            ServersCard.Padding = new Thickness(10, 8, 10, 6);
             SubHeaderGrid.Visibility = Visibility.Collapsed;
             SubInputGrid.Visibility = Visibility.Collapsed;
             ServersSectionLabel.Text = "SERVERS";
@@ -377,7 +403,7 @@ public partial class MainWindow : Window
             SparklineCard.Visibility = Visibility.Collapsed;
             System.Windows.Controls.Grid.SetColumn(RoutingCard, 0);
             System.Windows.Controls.Grid.SetColumnSpan(RoutingCard, 2);
-            RoutingCard.Padding = new Thickness(9, 6, 9, 6);
+            RoutingCard.Padding = new Thickness(10, 7, 10, 7);
             RoutingHeaderLabel.Visibility = Visibility.Collapsed;
             FullRouteDetailsPanel.Visibility = Visibility.Collapsed;
             CompactFooterPanel.Visibility = Visibility.Visible;
@@ -389,10 +415,10 @@ public partial class MainWindow : Window
         }
         else
         {
+            // Classic original Full Dashboard layout, cleanly centered inside WorkArea!
             MinWidth = 980;
-            MinHeight = 650;
-            if (Width < 980) Width = 1120;
-            if (Height < 650) Height = 740;
+            MinHeight = 640;
+            CenterWithinWorkArea(1120, 720);
 
             SidebarCol.Width = new GridLength(206);
             SidebarPanel.Visibility = Visibility.Visible;
@@ -415,12 +441,26 @@ public partial class MainWindow : Window
             System.Windows.Controls.Grid.SetColumnSpan(HeroOrbCard, 1);
             HeroOrbCard.Margin = new Thickness(0, 0, 14, 0);
             HeroOrbCard.Padding = new Thickness(20, 10, 20, 10);
-            OrbViewbox.Width = 290;
-            OrbViewbox.Height = 290;
+
+            System.Windows.Controls.Grid.SetRow(OrbViewbox, 0);
+            System.Windows.Controls.Grid.SetColumn(OrbViewbox, 0);
+            System.Windows.Controls.Grid.SetColumnSpan(OrbViewbox, 2);
+            OrbViewbox.HorizontalAlignment = System.Windows.HorizontalAlignment.Center;
+            OrbViewbox.Width = 250;
+            OrbViewbox.Height = 250;
+
+            System.Windows.Controls.Grid.SetRow(HeroTextStack, 1);
+            System.Windows.Controls.Grid.SetColumn(HeroTextStack, 0);
+            System.Windows.Controls.Grid.SetColumnSpan(HeroTextStack, 2);
+            HeroTextStack.HorizontalAlignment = System.Windows.HorizontalAlignment.Center;
+            HeroTextStack.Margin = new Thickness(0);
+            HeroTitleText.HorizontalAlignment = System.Windows.HorizontalAlignment.Center;
             HeroTitleText.FontSize = 22;
-            HeroTitleText.Margin = new Thickness(0, -22, 0, 3);
+            HeroTitleText.Margin = new Thickness(0, -18, 0, 3);
+            HeroSubtitleText.HorizontalAlignment = System.Windows.HorizontalAlignment.Center;
             HeroSubtitleText.FontSize = 11.5;
             HeroSubtitleText.MaxWidth = 360;
+            HeroCompactSpeedText.Visibility = Visibility.Collapsed;
 
             System.Windows.Controls.Grid.SetRow(ServersCard, 0);
             System.Windows.Controls.Grid.SetColumn(ServersCard, 1);
@@ -1053,17 +1093,20 @@ public partial class MainWindow : Window
         {
             RouteModeDetailLine1.Text = "STRICT ANTI-LEAK: WebRTC STUN + DoT + IPv6 BLOCKED";
             RouteModeDetailLine2.Text = "DNS: DoH-only · SMHNR/LLMNR/Browser DoH locked";
+            if (RouteModeDetailLine3 != null) RouteModeDetailLine3.Text = "Clean Mode: Full backup + fail-closed WFP locks";
         }
         else if (_state.TurboFastMode)
         {
             var modeTag = _state.RouteMode == VpnRouteMode.BypassIran ? "Bypass IR" : "Global";
             RouteModeDetailLine1.Text = $"⚡ TURBO ({modeTag}) · MTU {TrueVpnEngine.TurboTunMtu} · {TrueVpnEngine.TurboTunTcpBufferSize} buf";
-            RouteModeDetailLine2.Text = "Fast direct connect · QUIC/HTTP3 ON · KS/Cleanup bypassed";
+            RouteModeDetailLine2.Text = "Instant connect · QUIC/HTTP3 ON · KS/Firewall off";
+            if (RouteModeDetailLine3 != null) RouteModeDetailLine3.Text = "Turbo skips proxy cleanup & blocking exit probes";
         }
         else if (_state.RouteMode == VpnRouteMode.BypassIran)
         {
             RouteModeDetailLine1.Text = "Kernel Bypass IR (MTU 1360) · Meter: VPN";
             RouteModeDetailLine2.Text = "DNS: DoH + direct IR DNS (anti-sinkhole)";
+            if (RouteModeDetailLine3 != null) RouteModeDetailLine3.Text = "Clean Mode: Auto-clears WinINet / PAC";
         }
         else
         {
@@ -1071,6 +1114,7 @@ public partial class MainWindow : Window
             var quicLabel = _state.BlockQuic ? "QUIC off" : "QUIC/HTTP3 on";
             RouteModeDetailLine1.Text = $"TUN: XGate-VPN · MTU {TrueVpnEngine.TunMtu} · {ksLabel}";
             RouteModeDetailLine2.Text = $"DNS: DoH 1.1.1.1 / 8.8.8.8 · {quicLabel}";
+            if (RouteModeDetailLine3 != null) RouteModeDetailLine3.Text = "Clean Mode: Auto-clears WinINet / PAC";
         }
     }
 
@@ -1353,14 +1397,20 @@ public partial class MainWindow : Window
             uptimeStr = span.ToString(@"hh\:mm\:ss");
         }
         HomeUptimeText.Text = uptimeStr;
-        if (CompactStatsText != null)
-            CompactStatsText.Text = $"↓ {downStr} · ↑ {upStr} · {uptimeStr}";
+        if (HeroCompactSpeedText != null)
+        {
+            HeroCompactSpeedText.Text = $"↓ {downStr} · ↑ {upStr} · {uptimeStr}";
+            HeroCompactSpeedText.Foreground = _engine.IsConnected
+                ? (System.Windows.Media.Brush)FindResource("StatusGreen")
+                : (System.Windows.Media.Brush)FindResource("TextMuted");
+        }
 
         // Check Windows proxy pollution every 5 seconds OFF the UI thread to keep animations & scrolling silky smooth
         _tickCounter++;
         if (_tickCounter % 5 == 1 && Interlocked.CompareExchange(ref _cleaningInFlight, 1, 0) == 0)
         {
             bool activeConnected = _engine.IsConnected;
+            bool activeTurbo = _engine.IsActiveSessionTurbo || (_state.TurboFastMode && _state.RouteMode != VpnRouteMode.StrictAntiLeak);
             bool isAdm = _isAdmin;
             _ = Task.Run(() =>
             {
@@ -1378,9 +1428,11 @@ public partial class MainWindow : Window
                         else
                         {
                             StaleProxyBox.Visibility = Visibility.Collapsed;
-                            CleanNetStatusText.Text = isAdm
-                                ? (activeConnected ? "True TUN + IPv6 Block Active" : "Ready (Settings Backed Up on Connect)")
-                                : "Run as Admin for True VPN";
+                            CleanNetStatusText.Text = !isAdm
+                                ? "Run as Admin for True VPN"
+                                : activeTurbo
+                                    ? (activeConnected ? "⚡ Turbo Fast Active (No KS)" : "⚡ Turbo Fast Ready")
+                                    : (activeConnected ? "True TUN + IPv6 Block Active" : "Ready (Settings Backed Up on Connect)");
                         }
                     });
                 }
@@ -1608,6 +1660,37 @@ public partial class MainWindow : Window
         catch { }
     }
 
+    private void ApplyPendingUpdateVisuals(WindowsUpdateManifest? upd)
+    {
+        _pendingUpdate = upd;
+        if (upd != null)
+        {
+            UpdateBannerTitle.Text = upd.HasPatch ? $"Update v{upd.Version} (~{Math.Max(0.1, upd.PatchSizeBytes / 1048576.0):F1} MB)" : $"Update v{upd.Version} Ready";
+            UpdateBannerDetail.Text = string.IsNullOrWhiteSpace(upd.Changelog)
+                ? (upd.HasPatch ? "Signed in-app update (ECDSA P-256 + SHA-256)." : "Signed HTTPS update available.")
+                : upd.Changelog;
+            InstallUpdateBtn.Content = upd.HasPatch ? "Update & Restart" : "Download & Install";
+            UpdateBannerBox.Visibility = Visibility.Visible;
+
+            if (CompactUpdateBtn != null)
+            {
+                CompactUpdateBtn.Content = $"Install v{upd.Version}";
+                CompactUpdateBtn.Foreground = (System.Windows.Media.Brush)FindResource("StatusGreen");
+                CompactUpdateBtn.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(140, 16, 185, 129));
+            }
+        }
+        else
+        {
+            UpdateBannerBox.Visibility = Visibility.Collapsed;
+            if (CompactUpdateBtn != null)
+            {
+                CompactUpdateBtn.Content = "Update";
+                CompactUpdateBtn.Foreground = (System.Windows.Media.Brush)FindResource("TextPrimary");
+                CompactUpdateBtn.BorderBrush = (System.Windows.Media.Brush)FindResource("BorderSubtle");
+            }
+        }
+    }
+
     private async Task AutoCheckUpdatesSilentlyAsync()
     {
         try
@@ -1625,16 +1708,30 @@ public partial class MainWindow : Window
             var upd = await UpdateChecker.CheckForUpdateAsync();
             if (upd != null)
             {
-                _pendingUpdate = upd;
-                UpdateBannerTitle.Text = upd.HasPatch ? $"Quick Update v{upd.Version} (~{Math.Max(1, upd.PatchSizeBytes / 1048576.0):F1} MB)" : $"Update v{upd.Version} Ready";
-                UpdateBannerDetail.Text = string.IsNullOrWhiteSpace(upd.Changelog)
-                    ? (upd.HasPatch ? "Signed in-app update (ECDSA P-256 + SHA-256)." : "Signed HTTPS update available.")
-                    : upd.Changelog;
-                InstallUpdateBtn.Content = upd.HasPatch ? "Update & Restart" : "Download & Install";
-                UpdateBannerBox.Visibility = Visibility.Visible;
+                await Dispatcher.InvokeAsync(() => ApplyPendingUpdateVisuals(upd));
             }
         }
         catch { }
+    }
+
+    private async void CompactUpdateBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isUpdating) return;
+        if (_pendingUpdate != null)
+        {
+            var sizeMb = _pendingUpdate.HasPatch
+                ? $"{Math.Max(0.1, _pendingUpdate.PatchSizeBytes / 1048576.0):F1} MB delta patch"
+                : $"{Math.Max(1.0, _pendingUpdate.SizeBytes / 1048576.0):F1} MB setup";
+            var confirm = System.Windows.MessageBox.Show(
+                $"XGate v{_pendingUpdate.Version} is ready ({sizeMb}, ECDSA P-256 verified).\n\nDownload, install, and restart XGate now?",
+                $"Install XGate v{_pendingUpdate.Version}",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+            if (confirm == MessageBoxResult.Yes)
+                await InstallPendingUpdateAsync();
+            return;
+        }
+        CheckUpdatesBtn_Click(sender, e);
     }
 
     private async void CheckUpdatesBtn_Click(object sender, RoutedEventArgs e)
@@ -1642,6 +1739,11 @@ public partial class MainWindow : Window
         if (_isUpdating) return;
         CheckUpdatesBtn.IsEnabled = false;
         CheckUpdatesBtn.Content = "Checking...";
+        if (CompactUpdateBtn != null)
+        {
+            CompactUpdateBtn.IsEnabled = false;
+            CompactUpdateBtn.Content = "Checking...";
+        }
         try
         {
             // Unified 1-click update check: IR Geo rules + Xray/tun2socks cores + XGate app!
@@ -1654,30 +1756,31 @@ public partial class MainWindow : Window
             var coreRes = await coreTask;
             var upd = await appTask;
             RefreshCoreGeoBadge();
+            ApplyPendingUpdateVisuals(upd);
 
             if (upd != null)
             {
-                _pendingUpdate = upd;
-                UpdateBannerTitle.Text = upd.HasPatch ? $"Quick Update v{upd.Version} (~{Math.Max(1, upd.PatchSizeBytes / 1048576.0):F1} MB)" : $"Update v{upd.Version} Ready";
-                UpdateBannerDetail.Text = string.IsNullOrWhiteSpace(upd.Changelog)
-                    ? (upd.HasPatch ? "Instant in-app update (no reinstall)." : "Verified HTTPS update available.")
-                    : upd.Changelog;
-                InstallUpdateBtn.Content = upd.HasPatch ? "Update & Restart" : "Download & Install";
-                UpdateBannerBox.Visibility = Visibility.Visible;
+                var sizeMb = upd.HasPatch
+                    ? $"{Math.Max(0.1, upd.PatchSizeBytes / 1048576.0):F1} MB in-app delta patch"
+                    : $"{Math.Max(1.0, upd.SizeBytes / 1048576.0):F1} MB full installer";
+                var installNow = System.Windows.MessageBox.Show(
+                    $"App: XGate v{upd.Version} is available ({sizeMb}, ECDSA P-256 verified)\nCores: {coreRes.Summary}\nIR Geo: {geoMsg}\n\nDownload, install, and restart XGate now?",
+                    $"Update Ready (v{upd.Version})",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Question);
+                if (installNow == MessageBoxResult.Yes)
+                {
+                    await InstallPendingUpdateAsync();
+                }
             }
             else
             {
-                UpdateBannerBox.Visibility = Visibility.Collapsed;
+                System.Windows.MessageBox.Show(
+                    $"App: v{UpdateChecker.CurrentVersion} is up to date\nCores: {coreRes.Summary}\nIR Geo: {geoMsg}",
+                    "All Components Up to Date",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
             }
-
-            var appLine = upd != null
-                ? $"App: v{upd.Version} available ({(upd.HasPatch ? "in-app patch — click Update & Restart" : "full setup")})"
-                : $"App: v{UpdateChecker.CurrentVersion} is up to date";
-            System.Windows.MessageBox.Show(
-                $"{appLine}\nCores: {coreRes.Summary}\nIR Geo: {geoMsg}",
-                upd != null ? "Update Ready" : "All Components Checked",
-                MessageBoxButton.OK,
-                MessageBoxImage.Information);
         }
         catch (Exception ex)
         {
@@ -1691,31 +1794,46 @@ public partial class MainWindow : Window
         {
             CheckUpdatesBtn.IsEnabled = true;
             CheckUpdatesBtn.Content = "Check Updates";
+            if (CompactUpdateBtn != null)
+            {
+                CompactUpdateBtn.IsEnabled = true;
+                if (!_isUpdating) ApplyPendingUpdateVisuals(_pendingUpdate);
+            }
         }
     }
 
-    private async void InstallUpdateBtn_Click(object sender, RoutedEventArgs e)
+    private async void InstallUpdateBtn_Click(object sender, RoutedEventArgs e) => await InstallPendingUpdateAsync();
+
+    private async Task InstallPendingUpdateAsync()
     {
         if (_pendingUpdate == null || _isUpdating) return;
         _isUpdating = true;
         InstallUpdateBtn.IsEnabled = false;
+        if (CompactUpdateBtn != null) CompactUpdateBtn.IsEnabled = false;
+
+        void SetProgressLabel(string text)
+        {
+            InstallUpdateBtn.Content = text;
+            if (CompactUpdateBtn != null) CompactUpdateBtn.Content = text;
+        }
+
         var progress = new Progress<double>(p =>
-            Dispatcher.Invoke(() => InstallUpdateBtn.Content = $"Downloading {p * 100:F0}%"));
+            Dispatcher.Invoke(() => SetProgressLabel($"{p * 100:F0}%")));
         try
         {
             if (_pendingUpdate.HasPatch)
             {
-                InstallUpdateBtn.Content = "Downloading patch...";
+                SetProgressLabel("Downloading...");
                 var payloadDir = await UpdateChecker.DownloadAndStagePatchAsync(_pendingUpdate, progress);
-                InstallUpdateBtn.Content = "Applying...";
+                SetProgressLabel("Applying...");
                 if (_engine.IsConnected) await DisconnectAsync();
                 UpdateChecker.LaunchSelfPatchAndRestart(payloadDir, _pendingUpdate.Version);
             }
             else
             {
-                InstallUpdateBtn.Content = "Downloading...";
+                SetProgressLabel("Downloading...");
                 var exePath = await UpdateChecker.DownloadAndVerifyInstallerAsync(_pendingUpdate, progress);
-                InstallUpdateBtn.Content = "Launching...";
+                SetProgressLabel("Launching...");
                 if (_engine.IsConnected) await DisconnectAsync();
                 UpdateChecker.LaunchInstaller(exePath);
             }
@@ -1726,8 +1844,9 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            InstallUpdateBtn.Content = _pendingUpdate.HasPatch ? "Update & Restart" : "Download & Install";
+            ApplyPendingUpdateVisuals(_pendingUpdate);
             InstallUpdateBtn.IsEnabled = true;
+            if (CompactUpdateBtn != null) CompactUpdateBtn.IsEnabled = true;
             System.Windows.MessageBox.Show(
                 $"Update download failed:\n{ex.Message}",
                 "Update Error",
