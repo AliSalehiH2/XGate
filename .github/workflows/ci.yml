@@ -7,13 +7,11 @@ on:
     branches: [ main ]
 
 jobs:
-  build-test-and-scan:
+  build-test-and-sast:
     runs-on: windows-latest
     steps:
-      - name: Checkout (full history for secret scan)
+      - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
@@ -34,6 +32,14 @@ jobs:
         run: |
           dotnet tool install --global Microsoft.CST.DevSkim.CLI
           devskim analyze -I src -g "**/bin/**,**/obj/**" -s Critical,Important,Moderate -f text -E
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (full history for Gitleaks)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Run Gitleaks secret scanner
         uses: gitleaks/gitleaks-action@v2
