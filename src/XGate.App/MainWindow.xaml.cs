@@ -270,6 +270,7 @@ public partial class MainWindow : Window
             }
             if (state is EngineState.Connected or EngineState.ConnectedUnverified or EngineState.Reconnecting)
                 SyncKillSwitchBanner();
+            SyncCompactHeroVisuals();
         });
         Loaded += (_, _) =>
         {
@@ -295,9 +296,84 @@ public partial class MainWindow : Window
 
     private void SyncKillSwitchBanner()
     {
-        if (KillSwitchReleaseBox == null) return;
         bool show = _engine.IsKillSwitchActive && !_engine.IsConnected && !_engine.IsReconnecting && !_isConnecting && !_isDisconnecting;
-        KillSwitchReleaseBox.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (KillSwitchReleaseBox != null) KillSwitchReleaseBox.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (CompactKsReleaseBar != null) CompactKsReleaseBar.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void SyncCompactHeroVisuals(string? downStr = null, string? upStr = null)
+    {
+        if (CompactNodeNameText == null) return;
+        var node = _engine.ActiveNode ?? GetSelectedNode();
+        CompactNodeNameText.Text = node != null ? node.Name : "No Server";
+
+        if (_isConnecting || _engine.IsReconnecting)
+        {
+            CompactStatusBadgeText.Text = _engine.IsReconnecting ? "RECONNECTING" : "CONNECTING";
+            CompactStatusBadgeText.Foreground = (System.Windows.Media.Brush)FindResource("StatusAmber");
+            CompactStatusBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(40, 245, 158, 11));
+            CompactHeroSubText.Text = "Establishing tunnel…";
+            CompactPowerIcon.Stroke = (System.Windows.Media.Brush)FindResource("StatusAmber");
+            CompactPowerHalo.Fill = new SolidColorBrush(System.Windows.Media.Color.FromArgb(42, 245, 158, 11));
+            CompactHeroBg.Background = new LinearGradientBrush(
+                System.Windows.Media.Color.FromRgb(22, 24, 34),
+                System.Windows.Media.Color.FromRgb(15, 18, 28), 45);
+        }
+        else if (_isDisconnecting)
+        {
+            CompactStatusBadgeText.Text = "DISCONNECTING";
+            CompactStatusBadgeText.Foreground = (System.Windows.Media.Brush)FindResource("StatusAmber");
+            CompactHeroSubText.Text = "Closing tunnel…";
+        }
+        else if (_engine.IsConnected)
+        {
+            bool turbo = _engine.IsActiveSessionTurbo;
+            bool verified = _engine.IsExitVerified || turbo;
+            CompactStatusBadgeText.Text = turbo ? "⚡ TURBO ON" : (verified ? "CONNECTED" : "UNVERIFIED");
+            var accent = verified
+                ? (System.Windows.Media.Brush)FindResource("StatusGreen")
+                : (System.Windows.Media.Brush)FindResource("StatusAmber");
+            CompactStatusBadgeText.Foreground = accent;
+            CompactStatusBadge.Background = new SolidColorBrush(verified
+                ? System.Windows.Media.Color.FromArgb(42, 16, 185, 129)
+                : System.Windows.Media.Color.FromArgb(42, 245, 158, 11));
+
+            var speed = downStr != null && upStr != null ? $"↓ {downStr} · ↑ {upStr}" : $"↓ {FormatRate(_engine.RxRateBps)} · ↑ {FormatRate(_engine.TxRateBps)}";
+            CompactHeroSubText.Text = !string.IsNullOrWhiteSpace(_engine.VerifiedExitIp)
+                ? $"{_engine.VerifiedExitIp} · {speed}"
+                : speed;
+            CompactPowerIcon.Stroke = new SolidColorBrush(System.Windows.Media.Color.FromRgb(56, 204, 146));
+            CompactPowerHalo.Fill = new SolidColorBrush(System.Windows.Media.Color.FromArgb(52, 16, 185, 129));
+            CompactHeroBg.Background = new LinearGradientBrush(
+                System.Windows.Media.Color.FromRgb(13, 30, 26),
+                System.Windows.Media.Color.FromRgb(12, 20, 26), 45);
+        }
+        else if (_engine.IsKillSwitchActive)
+        {
+            CompactStatusBadgeText.Text = "KS LOCKED";
+            CompactStatusBadgeText.Foreground = (System.Windows.Media.Brush)FindResource("StatusRed");
+            CompactStatusBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(45, 239, 68, 68));
+            CompactHeroSubText.Text = "Tap power to reconnect";
+            CompactPowerIcon.Stroke = (System.Windows.Media.Brush)FindResource("StatusRed");
+            CompactPowerHalo.Fill = new SolidColorBrush(System.Windows.Media.Color.FromArgb(40, 239, 68, 68));
+            CompactHeroBg.Background = new LinearGradientBrush(
+                System.Windows.Media.Color.FromRgb(30, 16, 20),
+                System.Windows.Media.Color.FromRgb(16, 14, 22), 45);
+        }
+        else
+        {
+            CompactStatusBadgeText.Text = _state.TurboFastMode ? "OFF · ⚡TURBO" : "OFF";
+            CompactStatusBadgeText.Foreground = _state.TurboFastMode
+                ? (System.Windows.Media.Brush)FindResource("StatusAmber")
+                : (System.Windows.Media.Brush)FindResource("TextMuted");
+            CompactStatusBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(30, 37, 52));
+            CompactHeroSubText.Text = node != null ? "Tap power to connect" : "Open Full Mode to add a subscription";
+            CompactPowerIcon.Stroke = (System.Windows.Media.Brush)FindResource("TextPrimary");
+            CompactPowerHalo.Fill = System.Windows.Media.Brushes.Transparent;
+            CompactHeroBg.Background = new LinearGradientBrush(
+                System.Windows.Media.Color.FromRgb(19, 25, 38),
+                System.Windows.Media.Color.FromRgb(14, 19, 29), 45);
+        }
     }
 
     private async Task RunStartupRecoveryAsync()
@@ -341,147 +417,20 @@ public partial class MainWindow : Window
         if (compact)
         {
             if (WindowState == WindowState.Maximized) WindowState = WindowState.Normal;
-            MinWidth = 336;
-            MinHeight = 500;
-            CenterWithinWorkArea(356, 545);
-
-            SidebarCol.Width = new GridLength(0);
-            SidebarPanel.Visibility = Visibility.Collapsed;
-            HeaderSubtitleBadge.Visibility = Visibility.Collapsed;
-            HeaderStatusPill.Visibility = Visibility.Collapsed;
-            MaximizeBtn.Visibility = Visibility.Collapsed;
-            ViewModeBtn.Content = "Full";
-            ViewModeBtn.ToolTip = "Expand to classic Full Dashboard view";
-
-            ContentStageGrid.Margin = new Thickness(10, 8, 10, 8);
-            HomeTopGrid.Margin = new Thickness(0, 0, 0, 7);
-            HomeOrbCol.Width = new GridLength(1, GridUnitType.Star);
-            HomeServersCol.Width = new GridLength(0);
-            HomeOrbRow.Height = GridLength.Auto;
-            HomeServersRow.Height = new GridLength(1, GridUnitType.Star);
-
-            // Windscribe-inspired horizontal top hero banner (status/server/speed on left, crisp 98px orb on right)
-            System.Windows.Controls.Grid.SetRow(HeroOrbCard, 0);
-            System.Windows.Controls.Grid.SetColumn(HeroOrbCard, 0);
-            System.Windows.Controls.Grid.SetColumnSpan(HeroOrbCard, 2);
-            HeroOrbCard.Margin = new Thickness(0, 0, 0, 7);
-            HeroOrbCard.Padding = new Thickness(14, 6, 10, 6);
-
-            System.Windows.Controls.Grid.SetRow(OrbViewbox, 0);
-            System.Windows.Controls.Grid.SetColumn(OrbViewbox, 1);
-            System.Windows.Controls.Grid.SetColumnSpan(OrbViewbox, 1);
-            OrbViewbox.HorizontalAlignment = System.Windows.HorizontalAlignment.Right;
-            OrbViewbox.Width = 98;
-            OrbViewbox.Height = 98;
-
-            System.Windows.Controls.Grid.SetRow(HeroTextStack, 0);
-            System.Windows.Controls.Grid.SetColumn(HeroTextStack, 0);
-            System.Windows.Controls.Grid.SetColumnSpan(HeroTextStack, 1);
-            HeroTextStack.HorizontalAlignment = System.Windows.HorizontalAlignment.Left;
-            HeroTextStack.Margin = new Thickness(0, 0, 8, 0);
-            HeroTitleText.HorizontalAlignment = System.Windows.HorizontalAlignment.Left;
-            HeroTitleText.FontSize = 16.5;
-            HeroTitleText.Margin = new Thickness(0, 0, 0, 2);
-            HeroSubtitleText.HorizontalAlignment = System.Windows.HorizontalAlignment.Left;
-            HeroSubtitleText.FontSize = 10.5;
-            HeroSubtitleText.MaxWidth = 200;
-            HeroCompactSpeedText.Visibility = Visibility.Visible;
-
-            System.Windows.Controls.Grid.SetRow(ServersCard, 1);
-            System.Windows.Controls.Grid.SetColumn(ServersCard, 0);
-            System.Windows.Controls.Grid.SetColumnSpan(ServersCard, 2);
-            ServersCard.Padding = new Thickness(10, 8, 10, 6);
-            SubHeaderGrid.Visibility = Visibility.Collapsed;
-            SubInputGrid.Visibility = Visibility.Collapsed;
-            ServersSectionLabel.Text = "SERVERS";
-            CompactSyncBtn.Visibility = Visibility.Visible;
-            TestAllBtn.Content = "Ping";
-            AutoBestBtn.Content = "Auto";
-
-            HomeBottomRow.Height = GridLength.Auto;
-            SparklineCol.Width = new GridLength(0);
-            SparklineCard.Visibility = Visibility.Collapsed;
-            System.Windows.Controls.Grid.SetColumn(RoutingCard, 0);
-            System.Windows.Controls.Grid.SetColumnSpan(RoutingCard, 2);
-            RoutingCard.Padding = new Thickness(10, 7, 10, 7);
-            RoutingHeaderLabel.Visibility = Visibility.Collapsed;
-            FullRouteDetailsPanel.Visibility = Visibility.Collapsed;
-            CompactFooterPanel.Visibility = Visibility.Visible;
-
-            // Ensure HomePage is shown in compact mode
-            HomePage.Visibility = Visibility.Visible;
-            ServersPage.Visibility = Visibility.Collapsed;
-            LogsPage.Visibility = Visibility.Collapsed;
+            FullWorkspaceRoot.Visibility = Visibility.Collapsed;
+            WindscribeCompactRoot.Visibility = Visibility.Visible;
+            MinWidth = 332;
+            MinHeight = 460;
+            CenterWithinWorkArea(344, 492);
+            SyncCompactHeroVisuals();
         }
         else
         {
-            // Classic original Full Dashboard layout, cleanly centered inside WorkArea!
+            WindscribeCompactRoot.Visibility = Visibility.Collapsed;
+            FullWorkspaceRoot.Visibility = Visibility.Visible;
             MinWidth = 980;
-            MinHeight = 640;
-            CenterWithinWorkArea(1120, 720);
-
-            SidebarCol.Width = new GridLength(206);
-            SidebarPanel.Visibility = Visibility.Visible;
-            HeaderSubtitleBadge.Visibility = Visibility.Visible;
-            HeaderStatusPill.Visibility = Visibility.Visible;
-            HeaderStatusPill.MaxWidth = 460;
-            MaximizeBtn.Visibility = Visibility.Visible;
-            ViewModeBtn.Content = "Compact";
-            ViewModeBtn.ToolTip = "Switch to Windscribe-style Compact Mode";
-
-            ContentStageGrid.Margin = new Thickness(20, 18, 20, 18);
-            HomeTopGrid.Margin = new Thickness(0, 0, 0, 14);
-            HomeOrbCol.Width = new GridLength(1.1, GridUnitType.Star);
-            HomeServersCol.Width = new GridLength(1.15, GridUnitType.Star);
-            HomeOrbRow.Height = new GridLength(1, GridUnitType.Star);
-            HomeServersRow.Height = new GridLength(0);
-
-            System.Windows.Controls.Grid.SetRow(HeroOrbCard, 0);
-            System.Windows.Controls.Grid.SetColumn(HeroOrbCard, 0);
-            System.Windows.Controls.Grid.SetColumnSpan(HeroOrbCard, 1);
-            HeroOrbCard.Margin = new Thickness(0, 0, 14, 0);
-            HeroOrbCard.Padding = new Thickness(20, 10, 20, 10);
-
-            System.Windows.Controls.Grid.SetRow(OrbViewbox, 0);
-            System.Windows.Controls.Grid.SetColumn(OrbViewbox, 0);
-            System.Windows.Controls.Grid.SetColumnSpan(OrbViewbox, 2);
-            OrbViewbox.HorizontalAlignment = System.Windows.HorizontalAlignment.Center;
-            OrbViewbox.Width = 250;
-            OrbViewbox.Height = 250;
-
-            System.Windows.Controls.Grid.SetRow(HeroTextStack, 1);
-            System.Windows.Controls.Grid.SetColumn(HeroTextStack, 0);
-            System.Windows.Controls.Grid.SetColumnSpan(HeroTextStack, 2);
-            HeroTextStack.HorizontalAlignment = System.Windows.HorizontalAlignment.Center;
-            HeroTextStack.Margin = new Thickness(0);
-            HeroTitleText.HorizontalAlignment = System.Windows.HorizontalAlignment.Center;
-            HeroTitleText.FontSize = 22;
-            HeroTitleText.Margin = new Thickness(0, -18, 0, 3);
-            HeroSubtitleText.HorizontalAlignment = System.Windows.HorizontalAlignment.Center;
-            HeroSubtitleText.FontSize = 11.5;
-            HeroSubtitleText.MaxWidth = 360;
-            HeroCompactSpeedText.Visibility = Visibility.Collapsed;
-
-            System.Windows.Controls.Grid.SetRow(ServersCard, 0);
-            System.Windows.Controls.Grid.SetColumn(ServersCard, 1);
-            System.Windows.Controls.Grid.SetColumnSpan(ServersCard, 1);
-            ServersCard.Padding = new Thickness(16);
-            SubHeaderGrid.Visibility = Visibility.Visible;
-            SubInputGrid.Visibility = Visibility.Visible;
-            ServersSectionLabel.Text = "SERVERS (1-TAP CONNECT)";
-            CompactSyncBtn.Visibility = Visibility.Collapsed;
-            TestAllBtn.Content = "Test Pings";
-            AutoBestBtn.Content = "Auto-Best";
-
-            HomeBottomRow.Height = new GridLength(195);
-            SparklineCol.Width = new GridLength(1.55, GridUnitType.Star);
-            SparklineCard.Visibility = Visibility.Visible;
-            System.Windows.Controls.Grid.SetColumn(RoutingCard, 1);
-            System.Windows.Controls.Grid.SetColumnSpan(RoutingCard, 1);
-            RoutingCard.Padding = new Thickness(16, 14, 16, 14);
-            RoutingHeaderLabel.Visibility = Visibility.Visible;
-            FullRouteDetailsPanel.Visibility = Visibility.Visible;
-            CompactFooterPanel.Visibility = Visibility.Collapsed;
+            MinHeight = 650;
+            CenterWithinWorkArea(1120, 740);
             RedrawSparkline();
         }
     }
@@ -560,15 +509,22 @@ public partial class MainWindow : Window
         KillSwitchToggle.IsChecked = _state.KillSwitchEnabled;
         CompactKillSwitchToggle.IsChecked = _state.KillSwitchEnabled;
         BlockQuicToggle.IsChecked = _state.BlockQuic;
-        CompactBlockQuicToggle.IsChecked = _state.BlockQuic;
         SubUrlBox.Text = _state.SubscriptionUrl;
-        RouteBypassIranRadio.IsChecked = _state.RouteMode == VpnRouteMode.BypassIran;
-        RouteStrictRadio.IsChecked = _state.RouteMode == VpnRouteMode.StrictAntiLeak;
-        RouteGlobalRadio.IsChecked = _state.RouteMode == VpnRouteMode.GlobalTrueVpn;
+        SyncRouteRadios(_state.RouteMode);
         SyncTurboToggleVisuals();
         UpdateRouteDetailText();
         UpdateUsageBanner();
         RebuildServerCards();
+    }
+
+    private void SyncRouteRadios(VpnRouteMode mode)
+    {
+        RouteBypassIranRadio.IsChecked = mode == VpnRouteMode.BypassIran;
+        RouteStrictRadio.IsChecked = mode == VpnRouteMode.StrictAntiLeak;
+        RouteGlobalRadio.IsChecked = mode == VpnRouteMode.GlobalTrueVpn;
+        if (CompactBypassRadio != null) CompactBypassRadio.IsChecked = mode == VpnRouteMode.BypassIran;
+        if (CompactStrictRadio != null) CompactStrictRadio.IsChecked = mode == VpnRouteMode.StrictAntiLeak;
+        if (CompactGlobalRadio != null) CompactGlobalRadio.IsChecked = mode == VpnRouteMode.GlobalTrueVpn;
     }
 
     private void SyncTurboToggleVisuals()
@@ -577,9 +533,9 @@ public partial class MainWindow : Window
         if (KillSwitchRow != null) KillSwitchRow.Opacity = turboActive ? 0.45 : 1.0;
         if (BlockQuicRow != null) BlockQuicRow.Opacity = turboActive ? 0.45 : 1.0;
         if (CompactKillSwitchWrap != null) CompactKillSwitchWrap.Opacity = turboActive ? 0.45 : 1.0;
-        if (CompactBlockQuicWrap != null) CompactBlockQuicWrap.Opacity = turboActive ? 0.45 : 1.0;
         if (CleanNetStatusText != null)
             CleanNetStatusText.Text = turboActive ? "⚡ Turbo Fast (KS/Cleanup Off)" : "Clean Network Enforced";
+        SyncCompactHeroVisuals();
     }
 
     private async void TurboModeToggle_Changed(object sender, RoutedEventArgs e)
@@ -605,7 +561,7 @@ public partial class MainWindow : Window
         if (enabled && _state.RouteMode == VpnRouteMode.StrictAntiLeak)
         {
             _state.RouteMode = VpnRouteMode.GlobalTrueVpn;
-            RouteGlobalRadio.IsChecked = true;
+            SyncRouteRadios(_state.RouteMode);
         }
         StateStore.Save(_state);
         SyncTurboToggleVisuals();
@@ -653,16 +609,9 @@ public partial class MainWindow : Window
         await ApplyBlockQuicToggleAsync(BlockQuicToggle.IsChecked == true);
     }
 
-    private async void CompactBlockQuicToggle_Changed(object sender, RoutedEventArgs e)
-    {
-        if (!IsLoaded) return;
-        await ApplyBlockQuicToggleAsync(CompactBlockQuicToggle.IsChecked == true);
-    }
-
     private async Task ApplyBlockQuicToggleAsync(bool block)
     {
         if (BlockQuicToggle.IsChecked != block) BlockQuicToggle.IsChecked = block;
-        if (CompactBlockQuicToggle.IsChecked != block) CompactBlockQuicToggle.IsChecked = block;
         if (_state.BlockQuic == block) return;
         _state.BlockQuic = block;
         _engine.BlockQuic = block;
@@ -748,11 +697,13 @@ public partial class MainWindow : Window
 
         HomeServersList.ItemsSource = _cards;
         FullServersList.ItemsSource = _cards;
+        if (CompactServersList != null) CompactServersList.ItemsSource = _cards;
         ExtraSubsList.ItemsSource = (_state.ExtraSubscriptions ?? [])
             .Select(s => new ExtraSubViewModel { Url = s.Url, NodeCount = s.Nodes.Count })
             .ToList();
         AllNodesHeaderLabel.Text = $"ALL AVAILABLE NODES ({_cards.Count})";
         UpdateHeroIdleSubtitle();
+        SyncCompactHeroVisuals();
     }
 
     private ServerNode? GetSelectedNode()
@@ -1045,6 +996,8 @@ public partial class MainWindow : Window
         TestAllBtn.IsEnabled = false;
         AutoBestBtn.IsEnabled = false;
         TestAllBtn.Content = "Testing...";
+        if (CompactPingBtn != null) { CompactPingBtn.IsEnabled = false; CompactPingBtn.Content = "..."; }
+        if (CompactBestBtn != null) CompactBestBtn.IsEnabled = false;
         try
         {
             string? physAlias = _engine.ActivePhysicalAlias;
@@ -1060,16 +1013,35 @@ public partial class MainWindow : Window
         {
             TestAllBtn.IsEnabled = true;
             AutoBestBtn.IsEnabled = true;
-            TestAllBtn.Content = _state.CompactMode ? "Ping" : "Test Pings";
+            TestAllBtn.Content = "Test Pings";
+            if (CompactPingBtn != null) { CompactPingBtn.IsEnabled = true; CompactPingBtn.Content = "Ping"; }
+            if (CompactBestBtn != null) CompactBestBtn.IsEnabled = true;
         }
     }
 
     private async void RouteMode_Changed(object sender, RoutedEventArgs e)
     {
         if (!IsLoaded || RouteGlobalRadio == null || RouteBypassIranRadio == null || RouteStrictRadio == null) return;
-        _state.RouteMode = RouteStrictRadio.IsChecked == true ? VpnRouteMode.StrictAntiLeak
-                         : RouteBypassIranRadio.IsChecked == true ? VpnRouteMode.BypassIran
-                         : VpnRouteMode.GlobalTrueVpn;
+        var mode = RouteStrictRadio.IsChecked == true ? VpnRouteMode.StrictAntiLeak
+                 : RouteBypassIranRadio.IsChecked == true ? VpnRouteMode.BypassIran
+                 : VpnRouteMode.GlobalTrueVpn;
+        await ApplyRouteModeAsync(mode);
+    }
+
+    private async void CompactRouteMode_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || CompactGlobalRadio == null || CompactBypassRadio == null || CompactStrictRadio == null) return;
+        var mode = CompactStrictRadio.IsChecked == true ? VpnRouteMode.StrictAntiLeak
+                 : CompactBypassRadio.IsChecked == true ? VpnRouteMode.BypassIran
+                 : VpnRouteMode.GlobalTrueVpn;
+        await ApplyRouteModeAsync(mode);
+    }
+
+    private async Task ApplyRouteModeAsync(VpnRouteMode mode)
+    {
+        if (_state.RouteMode == mode) return;
+        _state.RouteMode = mode;
+        SyncRouteRadios(mode);
         if (_state.RouteMode == VpnRouteMode.StrictAntiLeak && _state.TurboFastMode)
         {
             _state.TurboFastMode = false;
@@ -1144,6 +1116,7 @@ public partial class MainWindow : Window
         HeroSubtitleText.Text = $"{node.Name} · Starting Xray & Wintun";
         HeaderStatusText.Text = $"Connecting · {node.Name}";
         HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("AccentIndigo");
+        SyncCompactHeroVisuals();
 
         try
         {
@@ -1184,6 +1157,7 @@ public partial class MainWindow : Window
                 HeaderStatusText.Foreground = (System.Windows.Media.Brush)FindResource("StatusAmber");
                 HeaderStatusText.Text = $"Tunnel Unverified · {node.Name}";
             }
+            SyncCompactHeroVisuals();
         }
         catch (Exception ex)
         {
@@ -1206,6 +1180,7 @@ public partial class MainWindow : Window
                 HeaderStatusText.Text = "Disconnected";
             }
             SyncKillSwitchBanner();
+            SyncCompactHeroVisuals();
             HeroTriageTitle.Text = "Checking whether it's your PC or the server...";
             HeroTriageFa.Text = "در حال بررسی علت خطا...";
             HeroTriageBox.Visibility = Visibility.Visible;
@@ -1278,6 +1253,7 @@ public partial class MainWindow : Window
                 HeaderStatusText.Text = "Disconnected";
             }
             SyncKillSwitchBanner();
+            SyncCompactHeroVisuals();
 
             if (!cleanDisconnect && !string.IsNullOrWhiteSpace(_engine.LastDisconnectWarning))
             {
@@ -1397,13 +1373,8 @@ public partial class MainWindow : Window
             uptimeStr = span.ToString(@"hh\:mm\:ss");
         }
         HomeUptimeText.Text = uptimeStr;
-        if (HeroCompactSpeedText != null)
-        {
-            HeroCompactSpeedText.Text = $"↓ {downStr} · ↑ {upStr} · {uptimeStr}";
-            HeroCompactSpeedText.Foreground = _engine.IsConnected
-                ? (System.Windows.Media.Brush)FindResource("StatusGreen")
-                : (System.Windows.Media.Brush)FindResource("TextMuted");
-        }
+        if (_engine.IsConnected)
+            SyncCompactHeroVisuals(downStr, upStr);
 
         // Check Windows proxy pollution every 5 seconds OFF the UI thread to keep animations & scrolling silky smooth
         _tickCounter++;
