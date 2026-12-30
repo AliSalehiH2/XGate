@@ -57,6 +57,34 @@ public static class WfpKillSwitch
 
     private static readonly Lock Sync = new();
 
+    private static readonly Guid[] KnownFilterKeys =
+    [
+        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475701"),
+        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475702"),
+        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475703"),
+        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475704"),
+        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475705"),
+        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475706"),
+        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475707"),
+        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475708"),
+        new("7E4A1C2B-9D8E-4F3A-B6C5-102938475709"),
+        new("7E4A1C2B-9D8E-4F3A-B6C5-10293847570A"),
+        new("7E4A1C2B-9D8E-4F3A-B6C5-10293847570B"),
+        new("7E4A1C2B-9D8E-4F3A-B6C5-10293847570C"),
+        new("7E4A1C2B-9D8E-4F3A-B6C5-10293847570D")
+    ];
+
+    /// <summary>
+    /// Verifies native 64-bit Windows SDK 26100 WFP struct sizes &amp; offsets (tested in CI).
+    /// </summary>
+    public static (int FilterSize, int SubLayerOffset, int FilterIdOffset, int ConditionSize) GetNativeStructLayoutMetrics() =>
+    (
+        Marshal.SizeOf<FwpmFilter0>(),
+        (int)Marshal.OffsetOf<FwpmFilter0>(nameof(FwpmFilter0.subLayerKey)),
+        (int)Marshal.OffsetOf<FwpmFilter0>(nameof(FwpmFilter0.filterId)),
+        Marshal.SizeOf<FwpmFilterCondition0>()
+    );
+
     /// <summary>
     /// Arms or atomically updates the native WFP Kill Switch for the exact active Xray binary,
     /// server IPv4 address, and port. Returns true ONLY if the transaction commits AND read-back
@@ -118,7 +146,7 @@ public static class WfpKillSwitch
                 uint tunHostOrder = Ipv4ToHostUint(tunIp);
 
                 // 1. Weight 15: Permit ONLY active xray.exe -> active server IPv4 : active port (TCP)
-                AddFilter(engine, allocs, providerKeyPtr, LayerAleAuthConnectV4, "XGate Permit Active Xray TCP",
+                AddFilter(engine, allocs, providerKeyPtr, KnownFilterKeys[0], LayerAleAuthConnectV4, "XGate Permit Active Xray TCP",
                     FwpActionPermit, weight: 15,
                     [
                         CondAppId(appIdBlob),
@@ -129,7 +157,7 @@ public static class WfpKillSwitch
 
                 if (allowUdpToServer)
                 {
-                    AddFilter(engine, allocs, providerKeyPtr, LayerAleAuthConnectV4, "XGate Permit Active Xray UDP",
+                    AddFilter(engine, allocs, providerKeyPtr, KnownFilterKeys[1], LayerAleAuthConnectV4, "XGate Permit Active Xray UDP",
                         FwpActionPermit, weight: 15,
                         [
                             CondAppId(appIdBlob),
@@ -140,36 +168,36 @@ public static class WfpKillSwitch
                 }
 
                 // 2. Weight 14: Permit all outbound traffic originating from Wintun tunnel IP (198.18.0.1)
-                AddFilter(engine, allocs, providerKeyPtr, LayerAleAuthConnectV4, "XGate Permit Wintun Tunnel",
+                AddFilter(engine, allocs, providerKeyPtr, KnownFilterKeys[2], LayerAleAuthConnectV4, "XGate Permit Wintun Tunnel",
                     FwpActionPermit, weight: 14,
                     [
                         CondLocalV4Mask(tunHostOrder, 0xFFFFFFFFu, allocs)
                     ]);
 
                 // 3. Weight 13: Permit Loopback (IPv4 & IPv6) so local SOCKS5 127.0.0.1:20808 & local IPC work
-                AddFilter(engine, allocs, providerKeyPtr, LayerAleAuthConnectV4, "XGate Permit Loopback v4",
+                AddFilter(engine, allocs, providerKeyPtr, KnownFilterKeys[3], LayerAleAuthConnectV4, "XGate Permit Loopback v4",
                     FwpActionPermit, weight: 13, [CondLoopback()]);
-                AddFilter(engine, allocs, providerKeyPtr, LayerAleAuthConnectV6, "XGate Permit Loopback v6",
+                AddFilter(engine, allocs, providerKeyPtr, KnownFilterKeys[4], LayerAleAuthConnectV6, "XGate Permit Loopback v6",
                     FwpActionPermit, weight: 13, [CondLoopback()]);
 
                 // 4. Weight 12: Permit RFC1918 LAN, APIPA, DHCP (UDP:67), and IPv6 Link-Local (fe80::/10)
-                AddFilter(engine, allocs, providerKeyPtr, LayerAleAuthConnectV4, "XGate Permit LAN 10/8",
+                AddFilter(engine, allocs, providerKeyPtr, KnownFilterKeys[5], LayerAleAuthConnectV4, "XGate Permit LAN 10/8",
                     FwpActionPermit, weight: 12, [CondRemoteV4Mask(0x0A000000u, 0xFF000000u, allocs)]);
-                AddFilter(engine, allocs, providerKeyPtr, LayerAleAuthConnectV4, "XGate Permit LAN 172.16/12",
+                AddFilter(engine, allocs, providerKeyPtr, KnownFilterKeys[6], LayerAleAuthConnectV4, "XGate Permit LAN 172.16/12",
                     FwpActionPermit, weight: 12, [CondRemoteV4Mask(0xAC100000u, 0xFFF00000u, allocs)]);
-                AddFilter(engine, allocs, providerKeyPtr, LayerAleAuthConnectV4, "XGate Permit LAN 192.168/16",
+                AddFilter(engine, allocs, providerKeyPtr, KnownFilterKeys[7], LayerAleAuthConnectV4, "XGate Permit LAN 192.168/16",
                     FwpActionPermit, weight: 12, [CondRemoteV4Mask(0xC0A80000u, 0xFFFF0000u, allocs)]);
-                AddFilter(engine, allocs, providerKeyPtr, LayerAleAuthConnectV4, "XGate Permit APIPA 169.254/16",
+                AddFilter(engine, allocs, providerKeyPtr, KnownFilterKeys[8], LayerAleAuthConnectV4, "XGate Permit APIPA 169.254/16",
                     FwpActionPermit, weight: 12, [CondRemoteV4Mask(0xA9FE0000u, 0xFFFF0000u, allocs)]);
-                AddFilter(engine, allocs, providerKeyPtr, LayerAleAuthConnectV4, "XGate Permit DHCPv4",
+                AddFilter(engine, allocs, providerKeyPtr, KnownFilterKeys[9], LayerAleAuthConnectV4, "XGate Permit DHCPv4",
                     FwpActionPermit, weight: 12, [CondProtocol(IpProtoUdp), CondRemotePort(67)]);
-                AddFilter(engine, allocs, providerKeyPtr, LayerAleAuthConnectV6, "XGate Permit IPv6 Link-Local",
+                AddFilter(engine, allocs, providerKeyPtr, KnownFilterKeys[10], LayerAleAuthConnectV6, "XGate Permit IPv6 Link-Local",
                     FwpActionPermit, weight: 12, [CondRemoteV6LinkLocal(allocs)]);
 
                 // 5. Weight 1: Catch-all BLOCK all other outbound IPv4 & IPv6 across EVERY adapter!
-                AddFilter(engine, allocs, providerKeyPtr, LayerAleAuthConnectV4, "XGate Kill Switch Block All v4",
+                AddFilter(engine, allocs, providerKeyPtr, KnownFilterKeys[11], LayerAleAuthConnectV4, "XGate Kill Switch Block All v4",
                     FwpActionBlock, weight: 1, []);
-                AddFilter(engine, allocs, providerKeyPtr, LayerAleAuthConnectV6, "XGate Kill Switch Block All v6",
+                AddFilter(engine, allocs, providerKeyPtr, KnownFilterKeys[12], LayerAleAuthConnectV6, "XGate Kill Switch Block All v6",
                     FwpActionBlock, weight: 1, []);
 
                 rc = FwpmTransactionCommit0(engine);
@@ -183,7 +211,13 @@ public static class WfpKillSwitch
                 int activeCount = CountActiveFilters(engine);
                 if (activeCount < 10)
                 {
-                    log?.Invoke($"[WFP] Post-commit verification failed: expected >=10 filters, found {activeCount}.");
+                    log?.Invoke($"[WFP] Post-commit verification failed: expected >=10 filters, found {activeCount}. Rolling back!");
+                    // Clean up committed filters immediately so we never leave an orphaned lockout!
+                    if (FwpmTransactionBegin0(engine, 0) == 0)
+                    {
+                        DeleteAllProviderFilters(engine);
+                        _ = FwpmTransactionCommit0(engine);
+                    }
                     return false;
                 }
 
@@ -325,6 +359,7 @@ public static class WfpKillSwitch
         IntPtr engine,
         List<IntPtr> allocs,
         IntPtr providerKeyPtr,
+        Guid filterKey,
         Guid layerKey,
         string name,
         uint actionType,
@@ -343,7 +378,7 @@ public static class WfpKillSwitch
 
         var filter = new FwpmFilter0
         {
-            filterKey = Guid.NewGuid(),
+            filterKey = filterKey,
             displayData = new FwpmDisplayData0
             {
                 name = AllocUni(name, allocs),
@@ -368,6 +403,13 @@ public static class WfpKillSwitch
 
     private static void DeleteAllProviderFilters(IntPtr engine)
     {
+        // 1. Delete by deterministic filter keys (guaranteed cleanup even if enumeration is unavailable)
+        foreach (var fk in KnownFilterKeys)
+        {
+            var key = fk;
+            _ = FwpmFilterDeleteByKey0(engine, ref key);
+        }
+        // 2. Also sweep any remaining filters inside our XGate sublayer by enumerated ID
         foreach (var id in EnumerateProviderFilterIds(engine))
             _ = FwpmFilterDeleteById0(engine, id);
     }
@@ -375,24 +417,17 @@ public static class WfpKillSwitch
     private static List<ulong> EnumerateProviderFilterIds(IntPtr engine)
     {
         var ids = new List<ulong>();
-        IntPtr provPtr = Marshal.AllocHGlobal(Marshal.SizeOf<Guid>());
         IntPtr enumHandle = IntPtr.Zero;
         try
         {
-            Marshal.StructureToPtr(ProviderKey, provPtr, false);
-            var template = new FwpmFilterEnumTemplate0
-            {
-                providerKey = provPtr,
-                enumType = 0, // FWP_FILTER_ENUM_FULLY_CONTAINED
-                actionMask = 0xFFFFFFFFu
-            };
-
-            uint rc = FwpmFilterCreateEnumHandle0(engine, ref template, out enumHandle);
+            // Pass NULL (IntPtr.Zero) enumTemplate so BFE returns filters across ALL layers cleanly
+            // without requiring a single-layer template, then match strictly on XGate's SubLayerKey.
+            uint rc = FwpmFilterCreateEnumHandle0(engine, IntPtr.Zero, out enumHandle);
             if (rc != 0 || enumHandle == IntPtr.Zero) return ids;
 
             while (true)
             {
-                rc = FwpmFilterEnum0(engine, enumHandle, 128, out IntPtr entriesPtr, out uint numReturned);
+                rc = FwpmFilterEnum0(engine, enumHandle, 256, out IntPtr entriesPtr, out uint numReturned);
                 if (rc != 0 || numReturned == 0 || entriesPtr == IntPtr.Zero)
                     break;
                 try
@@ -416,7 +451,6 @@ public static class WfpKillSwitch
         {
             if (enumHandle != IntPtr.Zero)
                 _ = FwpmFilterDestroyEnumHandle0(engine, enumHandle);
-            Marshal.FreeHGlobal(provPtr);
         }
         return ids;
     }
@@ -617,20 +651,6 @@ public static class WfpKillSwitch
         public FwpValue0 effectiveWeight;
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct FwpmFilterEnumTemplate0
-    {
-        public IntPtr providerKey;
-        public Guid layerKey;
-        public uint enumType;
-        public uint flags;
-        public IntPtr providerContextTemplate;
-        public uint numFilterConditions;
-        public IntPtr filterCondition;
-        public uint actionMask;
-        public IntPtr calloutKey;
-    }
-
     // ==================== fwpuclnt.dll P/Invoke ====================
 
     [DllImport("fwpuclnt.dll", CharSet = CharSet.Unicode)]
@@ -668,8 +688,11 @@ public static class WfpKillSwitch
     private static extern uint FwpmFilterDeleteById0(IntPtr engineHandle, ulong id);
 
     [DllImport("fwpuclnt.dll")]
+    private static extern uint FwpmFilterDeleteByKey0(IntPtr engineHandle, ref Guid key);
+
+    [DllImport("fwpuclnt.dll")]
     private static extern uint FwpmFilterCreateEnumHandle0(
-        IntPtr engineHandle, ref FwpmFilterEnumTemplate0 enumTemplate, out IntPtr enumHandle);
+        IntPtr engineHandle, IntPtr enumTemplate, out IntPtr enumHandle);
 
     [DllImport("fwpuclnt.dll")]
     private static extern uint FwpmFilterEnum0(

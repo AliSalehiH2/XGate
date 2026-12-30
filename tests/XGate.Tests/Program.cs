@@ -609,49 +609,67 @@ Console.WriteLine("\n=== 9. Offline ECDSA P-256 Update Signature Verification ==
 }
 
 Console.WriteLine("\n=== 10. Live Windows Filtering Platform (Native BFE + Firewall) Integration Tests (Runs When Elevated / CI) ===");
+{
+    // Always verify exact 64-bit Windows SDK 26100 WFP struct sizes & field offsets (even non-admin!)
+    if (Environment.Is64BitProcess)
+    {
+        var (filterSize, subLayerOff, filterIdOff, condSize) = WfpKillSwitch.GetNativeStructLayoutMetrics();
+        Assert(filterSize == 200 && subLayerOff == 80 && filterIdOff == 176 && condSize == 40,
+            $"x64 WFP struct layout exact match (FWPM_FILTER0={filterSize}B, subLayerKey@{subLayerOff}, filterId@{filterIdOff}, cond={condSize}B)");
+    }
+}
 if (WindowsNetworkCleaner.IsAdministrator())
 {
+    var ipA = IPAddress.Parse("198.51.100.10");
+    var ipC = IPAddress.Parse("198.51.100.99");
+    var probeAppExe = File.Exists(xrayExe) ? xrayExe : SystemTools.PowerShellExe;
+
+    // Phase A: Fast (<50ms) Native WFP BFE lifecycle test so CI runner network is only blocked for milliseconds!
     try
     {
-        var ipA = IPAddress.Parse("198.51.100.10");
-        var ipC = IPAddress.Parse("198.51.100.99");
-        // Use a real existing system binary path for AppId resolution in CI (when assets/xray.exe isn't checked in)
-        var probeAppExe = File.Exists(xrayExe) ? xrayExe : SystemTools.PowerShellExe;
-
-        // 1. LIVE NATIVE WFP (fwpuclnt.dll): Arm Mullvad/WireGuard-style app+IP+port Kill Switch!
-        Assert(WfpKillSwitch.Enable(probeAppExe, ipA, 2053, allowUdpToServer: true),
+        Assert(WfpKillSwitch.Enable(probeAppExe, ipA, 2053, allowUdpToServer: true, log: Console.WriteLine),
             "LIVE NATIVE WFP: WfpKillSwitch.Enable armed kernel BFE filters (app + active IP:port only)");
         int count1 = WfpKillSwitch.GetActiveFilterCount();
-        Assert(count1 >= 12,
-            $"LIVE NATIVE WFP: BFE filter enumeration confirmed {count1} active XGate filters");
+        Assert(count1 == 13,
+            $"LIVE NATIVE WFP: BFE filter enumeration confirmed {count1}/13 active XGate filters");
 
-        // 2. LIVE NATIVE WFP: Atomic transaction swap to a new server IP:port (zero millisecond switch gap!)
-        Assert(WfpKillSwitch.Enable(probeAppExe, ipC, 443, allowUdpToServer: false),
+        Assert(WfpKillSwitch.Enable(probeAppExe, ipC, 443, allowUdpToServer: false, log: Console.WriteLine),
             "LIVE NATIVE WFP: Atomic kernel transaction server switch succeeded with zero gap");
         int count2 = WfpKillSwitch.GetActiveFilterCount();
-        Assert(count2 == count1 - 1,
+        Assert(count2 == 12,
             $"LIVE NATIVE WFP: Old filters replaced atomically ({count1} -> {count2} filters when UDP disabled)");
+        Assert(WfpKillSwitch.HasActiveFilters(),
+            "LIVE NATIVE WFP: HasActiveFilters returns true while armed");
+    }
+    finally
+    {
+        WfpKillSwitch.Remove(Console.WriteLine);
+    }
 
-        // 3. Live IPv6 leak-block + Strict firewall rules + unified InspectProtectionLocks()
+    Assert(!WfpKillSwitch.HasActiveFilters() && WfpKillSwitch.GetActiveFilterCount() == 0,
+        "LIVE NATIVE WFP: WfpKillSwitch.Remove cleanly deleted all kernel BFE filters, sublayer & provider");
+
+    // Phase B: Live IPv6 leak-block + Strict firewall rules + unified InspectProtectionLocks()
+    try
+    {
         Assert(WindowsNetworkCleaner.EnableIpv6LeakBlock(),
             "LIVE WFP: EnableIpv6LeakBlock armed 2000::/3 rule");
         Assert(WindowsNetworkCleaner.ApplyStrictFirewallRules(),
             "LIVE WFP: ApplyStrictFirewallRules armed all 3 all-adapter DNS/DoT/STUN rules");
 
         var locks = WindowsNetworkCleaner.InspectProtectionLocks();
-        Assert(locks.KillSwitchActive && locks.Ipv6BlockActive && locks.StrictRulesActive,
-            "LIVE WFP: InspectProtectionLocks detected Native WFP KillSwitch + IPv6 + Strict rules accurately");
+        Assert(!locks.KillSwitchActive && locks.Ipv6BlockActive && locks.StrictRulesActive,
+            "LIVE WFP: InspectProtectionLocks detected IPv6 + Strict rules accurately");
     }
     finally
     {
-        WindowsNetworkCleaner.RemoveKillSwitch();
         WindowsNetworkCleaner.RemoveIpv6LeakBlock();
         WindowsNetworkCleaner.RemoveStrictFirewallRules();
     }
 
     var afterLocks = WindowsNetworkCleaner.InspectProtectionLocks();
-    Assert(!afterLocks.KillSwitchActive && !WfpKillSwitch.HasActiveFilters() && !afterLocks.Ipv6BlockActive && !afterLocks.StrictRulesActive,
-        "LIVE WFP: All native BFE + firewall rules cleanly removed after integration test");
+    Assert(!afterLocks.KillSwitchActive && !afterLocks.Ipv6BlockActive && !afterLocks.StrictRulesActive,
+        "LIVE WFP: All firewall rules cleanly removed after integration test");
 }
 else
 {
