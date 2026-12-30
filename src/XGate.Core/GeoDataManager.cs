@@ -1,5 +1,3 @@
-using System.Net.Http.Headers;
-using System.Net.Security;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -222,24 +220,8 @@ public static class GeoDataManager
         return actualSha;
     }
 
-    private static HttpClient CreateDirectHttp(TimeSpan timeout)
-    {
-        var handler = new SocketsHttpHandler
-        {
-            UseProxy = false,
-            Proxy = null,
-            ConnectTimeout = TimeSpan.FromSeconds(10),
-            AllowAutoRedirect = true,
-            SslOptions = new SslClientAuthenticationOptions
-            {
-                RemoteCertificateValidationCallback = (_, _, _, _) => true
-            }
-        };
-        var http = new HttpClient(handler) { Timeout = timeout };
-        http.DefaultRequestHeaders.UserAgent.Clear();
-        http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("XGate-Windows", UpdateChecker.CurrentVersion));
-        return http;
-    }
+    private static HttpClient CreateDirectHttp(TimeSpan timeout) =>
+        CoreHttp.CreateDirectClient(timeout, "XGate-Windows", UpdateChecker.CurrentVersion, allowAutoRedirect: true);
 
     private static GeoMeta LoadMeta()
     {

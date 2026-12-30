@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.IO.Compression;
-using System.Net.Http.Headers;
-using System.Net.Security;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -27,24 +26,22 @@ public sealed class WindowsUpdateManifest
 
 public static class UpdateChecker
 {
-    public const string CurrentVersion = "1.5.3";
+    public static string CurrentVersion { get; } = ResolveAssemblyVersion();
     public const string ManifestUrl = "https://github.com/AliSalehiH2/XGate/releases/latest/download/version.json";
     public const string DownloadPageUrl = "https://github.com/AliSalehiH2/XGate/releases/latest";
 
-    private static HttpClient CreateDirectClient(TimeSpan timeout)
+    private static string ResolveAssemblyVersion()
     {
-        var handler = new SocketsHttpHandler
-        {
-            UseProxy = false,
-            Proxy = null,
-            ConnectTimeout = TimeSpan.FromSeconds(10),
-            PooledConnectionLifetime = TimeSpan.FromSeconds(30)
-        };
-        var http = new HttpClient(handler) { Timeout = timeout };
-        http.DefaultRequestHeaders.UserAgent.Clear();
-        http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("XGate-Windows", CurrentVersion));
-        return http;
+        var asm = Assembly.GetEntryAssembly() ?? typeof(UpdateChecker).Assembly;
+        var info = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(info))
+            return info.Split('+')[0].Trim();
+        var ver = asm.GetName().Version;
+        return ver != null ? $"{ver.Major}.{ver.Minor}.{Math.Max(0, ver.Build)}" : "1.6.0";
     }
+
+    private static HttpClient CreateDirectClient(TimeSpan timeout) =>
+        CoreHttp.CreateDirectClient(timeout, "XGate-Windows", CurrentVersion);
 
     public static async Task<WindowsUpdateManifest?> CheckForUpdateAsync(CancellationToken ct = default)
     {
@@ -74,12 +71,13 @@ public static class UpdateChecker
         if (!manifest.HasPatch)
             throw new InvalidOperationException("Manifest does not include an in-app patch package.");
 
-        var stageRoot = Path.Combine(Path.GetTempPath(), "XGatePatch");
-        if (Directory.Exists(stageRoot))
-        {
-            try { Directory.Delete(stageRoot, recursive: true); } catch { }
-        }
+        var stageRoot = CoreUpdater.EnsureAdminOnlyDirectory(
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "XGate", "patch_stage"));
         var payloadDir = Path.Combine(stageRoot, "payload");
+        if (Directory.Exists(payloadDir))
+        {
+            try { Directory.Delete(payloadDir, recursive: true); } catch { }
+        }
         Directory.CreateDirectory(payloadDir);
         var zipPath = Path.Combine(stageRoot, $"XGate-Patch-{SanitizeFileSegment(manifest.Version)}.zip");
 
@@ -106,7 +104,7 @@ public static class UpdateChecker
     {
         var appDir = AppContext.BaseDirectory.TrimEnd('\\');
         var pid = Environment.ProcessId;
-        var scriptPath = Path.Combine(Path.GetTempPath(), "XGatePatch", "apply-patch.ps1");
+        var scriptPath = Path.Combine(Path.GetDirectoryName(payloadDir)!, "apply-patch.ps1");
         var escApp = appDir.Replace("'", "''");
         var escPay = payloadDir.Replace("'", "''");
         var escVer = newVersion.Replace("'", "''");

@@ -9,6 +9,13 @@ public partial class App : System.Windows.Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        if (e.Args.Any(a => string.Equals(a, "--cleanup-uninstall", StringComparison.OrdinalIgnoreCase)))
+        {
+            WindowsNetworkCleaner.CleanupAllOnUninstall();
+            Shutdown(0);
+            return;
+        }
+
         _singleInstanceMutex = new Mutex(true, @"Global\XGate-Windows-SingleInstance", out bool isNew);
         if (!isNew)
         {

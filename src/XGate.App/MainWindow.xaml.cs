@@ -189,16 +189,15 @@ public partial class MainWindow : Window
         NativeWindowHelper.ApplyDarkChrome(this);
 
         _isAdmin = WindowsNetworkCleaner.IsAdministrator();
-        if (_isAdmin)
-        {
-            // Force clean Windows network on Admin startup so stale WinINet/PAC/Proxy env vars never interfere
-            _engine.ForceCleanWindowsNetwork(clearEnvVars: true);
-        }
-        else
+        if (!_isAdmin)
         {
             AdminStateText.Text = "Not Administrator";
             AdminDot.Fill = (System.Windows.Media.Brush)FindResource("StatusAmber");
             CleanNetStatusText.Text = "Run as Admin for True VPN";
+        }
+        else
+        {
+            CleanNetStatusText.Text = "Settings Preserved Until Connect";
         }
 
         AppDomain.CurrentDomain.ProcessExit += (_, _) => _engine.Dispose();
@@ -211,8 +210,52 @@ public partial class MainWindow : Window
         _engine.StatusChanged += note => Dispatcher.BeginInvoke(() =>
         {
             HeaderStatusText.Text = note;
-            if (_isConnecting || _isDisconnecting)
+            if (_isConnecting || _isDisconnecting || _engine.IsReconnecting)
                 HeroSubtitleText.Text = note;
+        });
+        _engine.EngineStateChanged += (state, note) => Dispatcher.BeginInvoke(() =>
+        {
+            if (_isConnecting || _isDisconnecting) return;
+            switch (state)
+            {
+                case EngineState.Connected:
+                    SetOrbVisualState("connected");
+                    HeroTitleText.Text = "VPN Connected";
+                    var exitSuffix = !string.IsNullOrWhiteSpace(_engine.VerifiedExitIp)
+                        ? $"Exit {_engine.VerifiedExitIp}"
+                        : "True TUN Active";
+                    HeroSubtitleText.Text = _engine.ActiveNode != null
+                        ? $"{_engine.ActiveNode.Name} · {_engine.ActiveNode.ProtocolBadge} · {exitSuffix}"
+                        : note;
+                    HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("StatusGreen");
+                    HeaderStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextPrimary");
+                    HeaderStatusText.Text = note;
+                    break;
+                case EngineState.Reconnecting:
+                    SetOrbVisualState("connecting");
+                    HeroTitleText.Text = "Reconnecting...";
+                    HeroSubtitleText.Text = note;
+                    HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("StatusAmber");
+                    HeaderStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextPrimary");
+                    HeaderStatusText.Text = note;
+                    break;
+                case EngineState.ConnectionLost:
+                    SetOrbVisualState("idle");
+                    HeroTitleText.Text = _engine.IsKillSwitchActive ? "Kill Switch Active" : "Connection Lost";
+                    HeroSubtitleText.Text = note;
+                    HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("StatusRed");
+                    HeaderStatusText.Foreground = (System.Windows.Media.Brush)FindResource("StatusRed");
+                    HeaderStatusText.Text = note;
+                    break;
+                case EngineState.Disconnected:
+                    SetOrbVisualState("idle");
+                    HeroTitleText.Text = "Tap to Connect";
+                    UpdateHeroIdleSubtitle();
+                    HeaderStatusDot.Fill = (System.Windows.Media.Brush)FindResource("TextMuted");
+                    HeaderStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextSecondary");
+                    HeaderStatusText.Text = "Disconnected";
+                    break;
+            }
         });
         Loaded += (_, _) =>
         {
@@ -290,6 +333,7 @@ public partial class MainWindow : Window
     private void LoadSavedState()
     {
         _state = StateStore.Load();
+        _engine.KillSwitchEnabled = _state.KillSwitchEnabled;
         SubUrlBox.Text = _state.SubscriptionUrl;
         RouteBypassIranRadio.IsChecked = _state.RouteMode == VpnRouteMode.BypassIran;
         RouteStrictRadio.IsChecked = _state.RouteMode == VpnRouteMode.StrictAntiLeak;
@@ -599,7 +643,7 @@ public partial class MainWindow : Window
     private async void HeroOrb_Click(object sender, MouseButtonEventArgs e)
     {
         if (_isConnecting || _isDisconnecting) return;
-        if (_engine.IsConnected)
+        if (_engine.IsConnected || _engine.IsReconnecting || _engine.IsKillSwitchActive)
         {
             await DisconnectAsync();
             return;
@@ -912,11 +956,6 @@ public partial class MainWindow : Window
                 try
                 {
                     var pollution = WindowsNetworkCleaner.InspectPollution();
-                    if (pollution.IsPolluted && activeConnected && isAdm)
-                    {
-                        _engine.ForceCleanWindowsNetwork(clearEnvVars: true);
-                        pollution = WindowsNetworkCleaner.InspectPollution();
-                    }
                     Dispatcher.BeginInvoke(() =>
                     {
                         if (pollution.IsPolluted)
@@ -928,7 +967,9 @@ public partial class MainWindow : Window
                         else
                         {
                             StaleProxyBox.Visibility = Visibility.Collapsed;
-                            CleanNetStatusText.Text = isAdm ? "Clean Network Enforced" : "Run as Admin for True VPN";
+                            CleanNetStatusText.Text = isAdm
+                                ? (activeConnected ? "True TUN + IPv6 Block Active" : "Ready (Settings Backed Up on Connect)")
+                                : "Run as Admin for True VPN";
                         }
                     });
                 }

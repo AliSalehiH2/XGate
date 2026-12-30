@@ -4,6 +4,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Text.Json;
 using Microsoft.Win32;
 
 namespace XGate.Core;
@@ -37,19 +38,61 @@ public sealed record ProxyPollutionReport(
 
 public sealed record PhysicalUplink(int IfIndex, string Alias, string Gateway, string LocalIpv4);
 
+public sealed class RegistryValueBackup
+{
+    public bool Existed { get; set; }
+    public string Kind { get; set; } = "";
+    public string? StringValue { get; set; }
+    public int? DwordValue { get; set; }
+}
+
+public sealed class WindowsNetworkBackup
+{
+    public long CapturedUnix { get; set; }
+    public bool ProxyModified { get; set; }
+    public bool StrictModified { get; set; }
+    public string? Ipv6BindingAlias { get; set; }
+    public bool? Ipv6WasEnabled { get; set; }
+    public Dictionary<string, RegistryValueBackup> HkcuValues { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, RegistryValueBackup> HklmValues { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
 /// <summary>
-/// Admin-powered Windows network hygiene utility.
-/// Guarantees XGate and all Windows applications use a 100% clean direct-to-Wintun path,
-/// unaffected by stale WinINet proxies (e.g. 127.0.0.1:10808), PAC URLs, WinHTTP proxies,
-/// HTTP_PROXY/HTTPS_PROXY/ALL_PROXY environment variables, or SMHNR DNS leaks.
+/// Admin-powered Windows network hygiene, backup/restore, IPv6 leak blocking, and kill switch utility.
+/// Guarantees XGate backs up pre-existing Windows proxy / DNS / browser policies before changing them
+/// and restores the user's exact original settings on disconnect or uninstall.
 /// </summary>
 public static class WindowsNetworkCleaner
 {
+    public const string StrictFwPrefix = "XGate-Strict-";
+    public const string KillSwitchFwPrefix = "XGate-KillSwitch-";
+    public const string Ipv6BlockFwRule = "XGate-IPv6-Block";
+
     private static readonly string[] ProxyEnvNames =
     [
         "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
         "http_proxy", "https_proxy", "all_proxy", "no_proxy"
     ];
+
+    public static string BackupFilePath
+    {
+        get
+        {
+            if (IsAdministrator())
+            {
+                try
+                {
+                    var dir = CoreUpdater.EnsureAdminOnlyDirectory(
+                        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "XGate"));
+                    return Path.Combine(dir, "network-backup.json");
+                }
+                catch { }
+            }
+            var fallback = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XGate");
+            Directory.CreateDirectory(fallback);
+            return Path.Combine(fallback, "network-backup.json");
+        }
+    }
 
     public static bool IsAdministrator()
     {
@@ -64,7 +107,8 @@ public static class WindowsNetworkCleaner
     }
 
     /// <summary>
-    /// Strips proxy environment variables from the current XGate process immediately at startup.
+    /// Strips proxy environment variables from the current XGate process immediately at startup
+    /// (does NOT mutate Windows User/Machine registry environment variables).
     /// </summary>
     public static void StripProcessProxyEnvironment()
     {
@@ -132,16 +176,170 @@ public static class WindowsNetworkCleaner
         return new ProxyPollutionReport(hkcuEnabled, hkcuServer, hkcuPac, hklmEnabled, envVars);
     }
 
+    // ==================== Settings Backup & Exact Restore ====================
+
+    public static WindowsNetworkBackup LoadOrCreateBackup(string? path = null)
+    {
+        var file = path ?? BackupFilePath;
+        try
+        {
+            if (File.Exists(file))
+            {
+                var existing = JsonSerializer.Deserialize<WindowsNetworkBackup>(File.ReadAllText(file));
+                if (existing != null) return existing;
+            }
+        }
+        catch { }
+
+        return new WindowsNetworkBackup
+        {
+            CapturedUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+        };
+    }
+
+    public static void SaveBackup(WindowsNetworkBackup backup, string? path = null)
+    {
+        try
+        {
+            var file = path ?? BackupFilePath;
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, JsonSerializer.Serialize(backup, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch { }
+    }
+
+    private static void SnapshotValue(Dictionary<string, RegistryValueBackup> bag, RegistryKey root, string subKey, string valueName)
+    {
+        string id = $"{subKey}|{valueName}";
+        if (bag.ContainsKey(id)) return; // Never overwrite the pre-XGate baseline!
+        try
+        {
+            using var k = root.OpenSubKey(subKey, writable: false);
+            var val = k?.GetValue(valueName, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+            if (val == null)
+            {
+                bag[id] = new RegistryValueBackup { Existed = false };
+                return;
+            }
+            var kind = k!.GetValueKind(valueName);
+            bag[id] = new RegistryValueBackup
+            {
+                Existed = true,
+                Kind = kind.ToString(),
+                DwordValue = kind == RegistryValueKind.DWord ? Convert.ToInt32(val) : null,
+                StringValue = kind != RegistryValueKind.DWord ? val.ToString() : null
+            };
+        }
+        catch
+        {
+            bag[id] = new RegistryValueBackup { Existed = false };
+        }
+    }
+
+    private static void RestoreBag(Dictionary<string, RegistryValueBackup> bag, RegistryKey root)
+    {
+        foreach (var (id, entry) in bag)
+        {
+            int sep = id.LastIndexOf('|');
+            if (sep <= 0) continue;
+            string subKey = id[..sep];
+            string valueName = id[(sep + 1)..];
+            try
+            {
+                if (!entry.Existed)
+                {
+                    using var k = root.OpenSubKey(subKey, writable: true);
+                    k?.DeleteValue(valueName, throwOnMissingValue: false);
+                }
+                else
+                {
+                    using var k = root.CreateSubKey(subKey);
+                    if (k == null) continue;
+                    if (entry.DwordValue.HasValue && string.Equals(entry.Kind, nameof(RegistryValueKind.DWord), StringComparison.OrdinalIgnoreCase))
+                        k.SetValue(valueName, entry.DwordValue.Value, RegistryValueKind.DWord);
+                    else if (entry.StringValue != null)
+                        k.SetValue(valueName, entry.StringValue, RegistryValueKind.String);
+                }
+            }
+            catch { }
+        }
+    }
+
+    public static void RestoreNetworkBackup(Action<string>? log = null, string? path = null)
+    {
+        var file = path ?? BackupFilePath;
+        if (!File.Exists(file)) return;
+
+        try
+        {
+            var backup = JsonSerializer.Deserialize<WindowsNetworkBackup>(File.ReadAllText(file));
+            if (backup != null)
+            {
+                RestoreBag(backup.HkcuValues, Registry.CurrentUser);
+                if (IsAdministrator())
+                    RestoreBag(backup.HklmValues, Registry.LocalMachine);
+
+                if (backup.ProxyModified)
+                {
+                    try
+                    {
+                        InternetSetOption(IntPtr.Zero, INTERNET_OPTION_SETTINGS_CHANGED, IntPtr.Zero, 0);
+                        InternetSetOption(IntPtr.Zero, INTERNET_OPTION_REFRESH, IntPtr.Zero, 0);
+                    }
+                    catch { }
+                }
+
+                if (IsAdministrator() && !string.IsNullOrWhiteSpace(backup.Ipv6BindingAlias) && backup.Ipv6WasEnabled == true)
+                {
+                    var esc = backup.Ipv6BindingAlias.Replace("'", "''");
+                    RunHiddenSync("powershell.exe",
+                        $"-NoProfile -NonInteractive -Command \"Enable-NetAdapterBinding -Name '{esc}' -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue\"");
+                }
+            }
+
+            try { File.Delete(file); } catch { }
+            log?.Invoke("[Clean] Restored original Windows network & browser settings from pre-XGate backup.");
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke($"[Clean] Backup restore warning: {ex.Message}");
+        }
+    }
+
     /// <summary>
-    /// Forcibly neutralizes Windows Internet Settings (WinINet + DefaultConnectionSettings),
-    /// HKLM Internet Settings, WinHTTP, Proxy Environment Variables, and Windows SMHNR DNS leaks.
+    /// Temporarily sets Windows WinINet to direct mode for the duration of an active VPN session,
+    /// backing up pre-existing HKCU/HKLM proxy &amp; DNS policy keys first so Disconnect restores them exactly.
+    /// Does NOT delete user/machine HTTP_PROXY environment variables unless explicitly requested via Diagnostics.
     /// </summary>
-    public static void ForceCleanNetwork(bool clearEnvVars = true, bool disableSmhnr = true, Action<string>? log = null)
+    public static void ForceCleanNetwork(bool clearEnvVars = false, bool disableSmhnr = true, bool saveBackup = true, Action<string>? log = null)
     {
         StripProcessProxyEnvironment();
         bool isAdmin = IsAdministrator();
 
-        // 1. Atomic WinINet Direct Mode (updates BOTH Registry AND Connections\DefaultConnectionSettings!)
+        WindowsNetworkBackup? backup = saveBackup ? LoadOrCreateBackup() : null;
+        if (backup != null)
+        {
+            const string inet = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+            SnapshotValue(backup.HkcuValues, Registry.CurrentUser, inet, "ProxyEnable");
+            SnapshotValue(backup.HkcuValues, Registry.CurrentUser, inet, "ProxyServer");
+            SnapshotValue(backup.HkcuValues, Registry.CurrentUser, inet, "AutoDetect");
+            SnapshotValue(backup.HkcuValues, Registry.CurrentUser, inet, "AutoConfigURL");
+            if (isAdmin)
+            {
+                SnapshotValue(backup.HklmValues, Registry.LocalMachine, inet, "ProxyEnable");
+                SnapshotValue(backup.HklmValues, Registry.LocalMachine, inet, "AutoConfigURL");
+                if (disableSmhnr)
+                {
+                    const string dnsPol = @"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient";
+                    SnapshotValue(backup.HklmValues, Registry.LocalMachine, dnsPol, "DisableSmartNameResolution");
+                    SnapshotValue(backup.HklmValues, Registry.LocalMachine, dnsPol, "EnableMulticast");
+                }
+            }
+            backup.ProxyModified = true;
+            SaveBackup(backup);
+        }
+
+        // 1. Atomic WinINet Direct Mode (updates BOTH Registry AND Connections\DefaultConnectionSettings)
         try
         {
             SetWinInetDirectMode();
@@ -151,7 +349,7 @@ public static class WindowsNetworkCleaner
             log?.Invoke($"[Clean] WinINet direct option warning: {ex.Message}");
         }
 
-        // 2. Explicitly clear HKCU Internet Settings keys
+        // 2. Clear HKCU Internet Settings proxy flags
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings", writable: true);
@@ -167,7 +365,7 @@ public static class WindowsNetworkCleaner
             log?.Invoke($"[Clean] HKCU Internet Settings warning: {ex.Message}");
         }
 
-        // 3. Broadcast WinINet settings changed + refresh so Chrome/Edge/Electron/apps drop stale proxy immediately
+        // 3. Broadcast WinINet settings changed + refresh
         try
         {
             InternetSetOption(IntPtr.Zero, INTERNET_OPTION_SETTINGS_CHANGED, IntPtr.Zero, 0);
@@ -175,7 +373,7 @@ public static class WindowsNetworkCleaner
         }
         catch { }
 
-        // 4. Clear HKLM Internet Settings + WinHTTP + Machine/User Proxy Env Vars + SMHNR (Admin)
+        // 4. Admin actions: HKLM proxy, WinHTTP, optional explicit env var cleanup, SMHNR
         if (isAdmin)
         {
             try
@@ -242,25 +440,121 @@ public static class WindowsNetworkCleaner
                 {
                     using var dnsKey = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient");
                     dnsKey?.SetValue("DisableSmartNameResolution", 1, RegistryValueKind.DWord);
-                    dnsKey?.SetValue("EnableMulticast", 0, RegistryValueKind.DWord); // Disable LLMNR (UDP 5355)
+                    dnsKey?.SetValue("EnableMulticast", 0, RegistryValueKind.DWord);
                 }
                 catch { }
             }
         }
 
-        log?.Invoke("[Clean] Enforced clean Windows network (WinINet Direct, ProxyEnable=0, PAC cleared, WinHTTP reset).");
+        log?.Invoke("[Clean] Enforced clean direct Windows network (original settings backed up for restore).");
     }
 
-    public const string StrictFwPrefix = "XGate-Strict-";
+    // ==================== IPv6 Leak Block (All Modes) ====================
 
     /// <summary>
-    /// Applies reversible Strict Anti-Leak OS hardening (LLMNR/SMHNR off, IPv6 disabled on active NIC,
-    /// Chrome/Edge/Brave WebRTC &amp; DoH &amp; QUIC lockdown, Firefox DoH off, and physical-NIC firewall blocks
-    /// for DNS UDP/TCP 53, DoT 853, and WebRTC STUN/TURN UDP ports).
+    /// Blocks outbound global IPv6 unicast traffic (2000::/3) via Windows Firewall while the IPv4 Wintun
+    /// tunnel is active — prevents IPv6 leaks in Global, Bypass IR, and Strict modes without mutating adapter bindings.
     /// </summary>
+    public static void EnableIpv6LeakBlock(Action<string>? log = null)
+    {
+        if (!IsAdministrator()) return;
+        RemoveIpv6LeakBlock();
+        RunHiddenSync("netsh.exe",
+            $"advfirewall firewall add rule name=\"{Ipv6BlockFwRule}\" dir=out action=block remoteip=2000::/3 enable=yes profile=any");
+        log?.Invoke("[IPv6] Enabled outbound IPv6 leak-block firewall rule (2000::/3) for active IPv4 tunnel.");
+    }
+
+    public static void RemoveIpv6LeakBlock()
+    {
+        if (!IsAdministrator()) return;
+        RunHiddenSync("netsh.exe", $"advfirewall firewall delete rule name=\"{Ipv6BlockFwRule}\"");
+    }
+
+    // ==================== Firewall Kill Switch ====================
+
+    /// <summary>
+    /// Engages a physical-uplink Windows Firewall Kill Switch that excludes the exact VPN server IPv4
+    /// and private LAN/loopback ranges (necessary because Windows Defender Firewall evaluates Block rules
+    /// with higher precedence than Allow rules). Traffic through XGate-VPN Wintun stays open.
+    /// Remains locked if the tunnel dies unexpectedly until explicit Disconnect or recovery.
+    /// </summary>
+    public static void EnableKillSwitchForServer(string physicalAlias, string serverIpv4, Action<string>? log = null)
+    {
+        if (!IsAdministrator() || string.IsNullOrWhiteSpace(physicalAlias)) return;
+        RemoveKillSwitch();
+        if (!IPAddress.TryParse(serverIpv4, out var srv) || srv.AddressFamily != AddressFamily.InterNetwork)
+            return;
+
+        var ranges = BuildPublicRangesExcluding(srv);
+        var remoteExpr = string.Join(",", ranges.Select(r => $"'{r}'"));
+        var escAlias = physicalAlias.Replace("'", "''");
+        string ps =
+            $"New-NetFirewallRule -Name '{KillSwitchFwPrefix}Block-Out' -DisplayName 'XGate Kill Switch Outbound Block' -Direction Outbound -Action Block -InterfaceAlias '{escAlias}' -RemoteAddress {remoteExpr} -Profile Any -ErrorAction SilentlyContinue | Out-Null;";
+        RunHiddenSync("powershell.exe", $"-NoProfile -NonInteractive -Command \"{ps}\"", timeoutMs: 8000);
+        log?.Invoke($"[KillSwitch] Armed physical-uplink firewall kill switch on '{physicalAlias}' (only VPN endpoint + LAN/Wintun allowed).");
+    }
+
+    public static void RemoveKillSwitch()
+    {
+        if (!IsAdministrator()) return;
+        RunHiddenSync("powershell.exe",
+            $"-NoProfile -NonInteractive -Command \"Get-NetFirewallRule -Name '{KillSwitchFwPrefix}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue\"",
+            timeoutMs: 6000);
+    }
+
+    /// <summary>
+    /// Computes public IPv4 ranges excluding RFC1918/loopback/link-local AND the single VPN server IPv4.
+    /// </summary>
+    public static List<string> BuildPublicRangesExcluding(IPAddress serverIp)
+    {
+        var b = serverIp.GetAddressBytes();
+        uint srv = ((uint)b[0] << 24) | ((uint)b[1] << 16) | ((uint)b[2] << 8) | b[3];
+
+        // Public IPv4 blocks (excluding 0/8, 10/8, 127/8, 169.254/16, 172.16/12, 192.168/16, 224+/4)
+        (uint Start, uint End)[] baseRanges =
+        [
+            (0x01000000u, 0x09FFFFFFu), // 1.0.0.0 - 9.255.255.255
+            (0x0B000000u, 0x7EFFFFFFu), // 11.0.0.0 - 126.255.255.255
+            (0x80000000u, 0xA9FDFFFFu), // 128.0.0.0 - 169.253.255.255
+            (0xA9FF0000u, 0xAC0FFFFFu), // 169.255.0.0 - 172.15.255.255
+            (0xAC200000u, 0xC0A7FFFFu), // 172.32.0.0 - 192.167.255.255
+            (0xC0A90000u, 0xDFFFFFFFu), // 192.169.0.0 - 223.255.255.255
+        ];
+
+        var result = new List<string>(baseRanges.Length + 1);
+        foreach (var (start, end) in baseRanges)
+        {
+            if (srv < start || srv > end)
+            {
+                result.Add($"{UintToIp(start)}-{UintToIp(end)}");
+            }
+            else
+            {
+                if (srv > start) result.Add($"{UintToIp(start)}-{UintToIp(srv - 1)}");
+                if (srv < end) result.Add($"{UintToIp(srv + 1)}-{UintToIp(end)}");
+            }
+        }
+        return result;
+    }
+
+    private static string UintToIp(uint v) =>
+        $"{(v >> 24) & 0xFF}.{(v >> 16) & 0xFF}.{(v >> 8) & 0xFF}.{v & 0xFF}";
+
+    // ==================== Strict Privacy Locks (Backed Up & Reversible) ====================
+
     public static void EnableStrictPrivacyLocks(string physicalAlias, Action<string>? log = null)
     {
         if (!IsAdministrator()) return;
+
+        var backup = LoadOrCreateBackup();
+        SnapshotStrictKeys(backup);
+        if (!string.IsNullOrWhiteSpace(physicalAlias) && backup.Ipv6BindingAlias == null)
+        {
+            backup.Ipv6BindingAlias = physicalAlias;
+            backup.Ipv6WasEnabled = QueryIpv6BindingEnabled(physicalAlias);
+        }
+        backup.StrictModified = true;
+        SaveBackup(backup);
 
         // 1. OS DNS leak hardening: SMHNR off + LLMNR off
         try
@@ -271,7 +565,7 @@ public static class WindowsNetworkCleaner
         }
         catch { }
 
-        // 2. Disable Teredo/ISATAP/6to4 & IPv6 binding on active physical NIC (prevents IPv6 bypass leak!)
+        // 2. Disable Teredo/ISATAP/6to4 & IPv6 binding on active physical NIC
         RunHiddenSync("netsh.exe", "interface teredo set state disabled");
         RunHiddenSync("netsh.exe", "interface isatap set state disabled");
         RunHiddenSync("netsh.exe", "interface 6to4 set state disabled");
@@ -281,11 +575,10 @@ public static class WindowsNetworkCleaner
             RunHiddenSync("powershell.exe", $"-NoProfile -NonInteractive -Command \"Disable-NetAdapterBinding -Name '{esc}' -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue\"");
         }
 
-        // 3. Browser anti-leak policies (reversible via DisableStrictPrivacyLocks / Emergency Reset)
-        ApplyBrowserAntiLeakPolicies(enable: true);
+        // 3. Browser anti-leak policies (backed up above — exact restore on disconnect/uninstall)
+        ApplyBrowserAntiLeakPolicies(enable: true, snapshotBackup: false);
 
-        // 4. Physical-NIC Firewall Leak-Lock: block DNS (53), DoT (853), mDNS/LLMNR (5353/5355), STUN/TURN
-        //    specifically on the physical uplink alias — XGate-VPN TUN stays wide open!
+        // 4. Physical-NIC Firewall Leak-Lock
         RemoveStrictFirewallRules();
         if (!string.IsNullOrWhiteSpace(physicalAlias))
         {
@@ -294,11 +587,11 @@ public static class WindowsNetworkCleaner
                 $"New-NetFirewallRule -Name '{StrictFwPrefix}DNS-UDP' -DisplayName 'XGate Strict DNS UDP Block' -Direction Outbound -Action Block -Protocol UDP -RemotePort 53,5353,5355 -InterfaceAlias '{esc}' -Profile Any -ErrorAction SilentlyContinue | Out-Null; " +
                 $"New-NetFirewallRule -Name '{StrictFwPrefix}DNS-TCP' -DisplayName 'XGate Strict DNS/DoT TCP Block' -Direction Outbound -Action Block -Protocol TCP -RemotePort 53,853 -InterfaceAlias '{esc}' -Profile Any -ErrorAction SilentlyContinue | Out-Null; " +
                 $"New-NetFirewallRule -Name '{StrictFwPrefix}STUN-UDP' -DisplayName 'XGate Strict WebRTC STUN Block' -Direction Outbound -Action Block -Protocol UDP -RemotePort 3478,3479,5349,19302-19309 -InterfaceAlias '{esc}' -Profile Any -ErrorAction SilentlyContinue | Out-Null;";
-            RunHiddenSync("powershell.exe", $"-NoProfile -NonInteractive -Command \"{ps}\"");
+            RunHiddenSync("powershell.exe", $"-NoProfile -NonInteractive -Command \"{ps}\"", timeoutMs: 8000);
         }
 
         RunHiddenSync("ipconfig.exe", "/flushdns");
-        log?.Invoke($"[Strict] Anti-Leak Lock enabled on '{physicalAlias}' (DNS/DoT/STUN blocked off-TUN, IPv6 disabled, WebRTC & DoH locked). Restart browsers for policy refresh.");
+        log?.Invoke($"[Strict] Anti-Leak Lock enabled on '{physicalAlias}' (original settings backed up for exact restore).");
     }
 
     public static void DisableStrictPrivacyLocks(string? physicalAlias, bool restoreBrowserPolicies = true, Action<string>? log = null)
@@ -306,34 +599,103 @@ public static class WindowsNetworkCleaner
         if (!IsAdministrator()) return;
         RemoveStrictFirewallRules();
 
-        if (!string.IsNullOrWhiteSpace(physicalAlias))
+        if (File.Exists(BackupFilePath))
         {
-            var esc = physicalAlias.Replace("'", "''");
-            RunHiddenSync("powershell.exe", $"-NoProfile -NonInteractive -Command \"Enable-NetAdapterBinding -Name '{esc}' -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue\"");
+            RestoreNetworkBackup(log);
         }
-        RunHiddenSync("netsh.exe", "interface teredo set state default");
-
-        if (restoreBrowserPolicies)
-            ApplyBrowserAntiLeakPolicies(enable: false);
+        else
+        {
+            if (!string.IsNullOrWhiteSpace(physicalAlias))
+            {
+                var esc = physicalAlias.Replace("'", "''");
+                RunHiddenSync("powershell.exe", $"-NoProfile -NonInteractive -Command \"Enable-NetAdapterBinding -Name '{esc}' -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue\"");
+            }
+            if (restoreBrowserPolicies)
+                ApplyBrowserAntiLeakPolicies(enable: false, snapshotBackup: false);
+        }
 
         RunHiddenSync("ipconfig.exe", "/flushdns");
-        log?.Invoke("[Strict] Anti-Leak Lock removed (firewall blocks cleared, IPv6 & browser policies restored).");
+        log?.Invoke("[Strict] Anti-Leak Lock removed (firewall blocks cleared & original settings restored).");
+    }
+
+    public static void CleanupAllOnUninstall(Action<string>? log = null)
+    {
+        RemoveKillSwitch();
+        RemoveIpv6LeakBlock();
+        RemoveStrictFirewallRules();
+        RestoreNetworkBackup(log);
     }
 
     public static void RemoveStrictFirewallRules()
     {
+        if (!IsAdministrator()) return;
         try
         {
             RunHiddenSync("powershell.exe",
-                $"-NoProfile -NonInteractive -Command \"Get-NetFirewallRule -Name '{StrictFwPrefix}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue\"");
+                $"-NoProfile -NonInteractive -Command \"Get-NetFirewallRule -Name '{StrictFwPrefix}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue\"",
+                timeoutMs: 6000);
         }
         catch { }
     }
 
-    public static void ApplyBrowserAntiLeakPolicies(bool enable)
+    private static void SnapshotStrictKeys(WindowsNetworkBackup backup)
+    {
+        const string dnsPol = @"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient";
+        SnapshotValue(backup.HklmValues, Registry.LocalMachine, dnsPol, "DisableSmartNameResolution");
+        SnapshotValue(backup.HklmValues, Registry.LocalMachine, dnsPol, "EnableMulticast");
+
+        foreach (var path in new[] { @"SOFTWARE\Policies\Google\Chrome", @"SOFTWARE\Policies\BraveSoftware\Brave" })
+        {
+            SnapshotValue(backup.HklmValues, Registry.LocalMachine, path, "WebRtcIPHandling");
+            SnapshotValue(backup.HklmValues, Registry.LocalMachine, path, "DnsOverHttpsMode");
+            SnapshotValue(backup.HklmValues, Registry.LocalMachine, path, "QuicAllowed");
+        }
+        const string edge = @"SOFTWARE\Policies\Microsoft\Edge";
+        SnapshotValue(backup.HklmValues, Registry.LocalMachine, edge, "WebRtcLocalhostIpHandling");
+        SnapshotValue(backup.HklmValues, Registry.LocalMachine, edge, "DnsOverHttpsMode");
+        SnapshotValue(backup.HklmValues, Registry.LocalMachine, edge, "QuicAllowed");
+
+        const string ff = @"SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS";
+        SnapshotValue(backup.HklmValues, Registry.LocalMachine, ff, "Enabled");
+        SnapshotValue(backup.HklmValues, Registry.LocalMachine, ff, "Locked");
+    }
+
+    private static bool? QueryIpv6BindingEnabled(string physicalAlias)
     {
         try
         {
+            var esc = physicalAlias.Replace("'", "''");
+            var psi = new ProcessStartInfo("powershell.exe",
+                $"-NoProfile -NonInteractive -Command \"(Get-NetAdapterBinding -Name '{esc}' -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue).Enabled\"")
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            StripProxyVars(psi.Environment);
+            using var p = Process.Start(psi);
+            if (p == null) return null;
+            var outTxt = p.StandardOutput.ReadToEnd().Trim();
+            p.WaitForExit(3000);
+            if (bool.TryParse(outTxt, out var b)) return b;
+        }
+        catch { }
+        return null;
+    }
+
+    public static void ApplyBrowserAntiLeakPolicies(bool enable, bool snapshotBackup = true)
+    {
+        try
+        {
+            if (enable && snapshotBackup && IsAdministrator())
+            {
+                var backup = LoadOrCreateBackup();
+                SnapshotStrictKeys(backup);
+                backup.StrictModified = true;
+                SaveBackup(backup);
+            }
+
             if (enable)
             {
                 using (var ch = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\Policies\Google\Chrome"))
@@ -468,8 +830,6 @@ public static class WindowsNetworkCleaner
 
     private static void SetWinInetDirectMode()
     {
-        // Set INTERNET_PER_CONN_FLAGS = PROXY_TYPE_DIRECT (1)
-        // and clear INTERNET_PER_CONN_AUTOCONFIG_URL = ""
         var options = new INTERNET_PER_CONN_OPTION[2];
         options[0] = new INTERNET_PER_CONN_OPTION
         {
@@ -496,7 +856,7 @@ public static class WindowsNetworkCleaner
             var list = new INTERNET_PER_CONN_OPTION_LIST
             {
                 dwSize = Marshal.SizeOf<INTERNET_PER_CONN_OPTION_LIST>(),
-                pszConnection = IntPtr.Zero, // Default LAN connection
+                pszConnection = IntPtr.Zero,
                 dwOptionCount = options.Length,
                 dwOptionError = 0,
                 pOptions = optArrPtr
@@ -519,18 +879,18 @@ public static class WindowsNetworkCleaner
         try
         {
             SendMessageTimeout(
-                new IntPtr(0xFFFF), // HWND_BROADCAST
-                0x001A,             // WM_SETTINGCHANGE
+                new IntPtr(0xFFFF),
+                0x001A,
                 IntPtr.Zero,
                 "Environment",
-                0x0002,             // SMTO_ABORTIFHUNG
+                0x0002,
                 2000,
                 out _);
         }
         catch { }
     }
 
-    private static void RunHiddenSync(string exe, string args)
+    private static void RunHiddenSync(string exe, string args, int timeoutMs = 4000)
     {
         try
         {
@@ -543,7 +903,7 @@ public static class WindowsNetworkCleaner
             };
             StripProxyVars(psi.Environment);
             using var p = Process.Start(psi);
-            p?.WaitForExit(3000);
+            p?.WaitForExit(timeoutMs);
         }
         catch { }
     }
@@ -607,6 +967,6 @@ public static class WindowsNetworkCleaner
         public uint dwForwardMetric5;
     }
 
-    [DllImport("iphlpapi.dll", SetLastError = true)]
+    [DllImport("iphlpapi.dll")]
     private static extern int GetBestRoute(uint dwDestAddr, uint dwSourceAddr, out MIB_IPFORWARDROW pBestRoute);
 }

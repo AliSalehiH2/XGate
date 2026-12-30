@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
-using System.Net.Security;
 using System.Net.Sockets;
 
 namespace XGate.Core;
@@ -37,10 +36,14 @@ public sealed class TrueVpnEngine : IDisposable
     private DateTime _prevSampleUtc = DateTime.UtcNow;
     private int _reconnectAttempts;
     private bool _disposing;
+    private bool _killSwitchActive;
 
     public string AssetDir => _assetDir;
+    public EngineState State { get; private set; } = EngineState.Disconnected;
     public bool IsConnected { get; private set; }
     public bool IsReconnecting { get; private set; }
+    public bool KillSwitchEnabled { get; set; } = true;
+    public bool IsKillSwitchActive => _killSwitchActive;
     public int ReconnectCount { get; private set; }
     public ServerNode? ActiveNode { get; private set; }
     public VpnRouteMode ActiveRouteMode { get; private set; }
@@ -52,6 +55,7 @@ public sealed class TrueVpnEngine : IDisposable
     public long RxRateBps { get; private set; }
     public long TxRateBps { get; private set; }
     public event Action<string>? StatusChanged;
+    public event Action<EngineState, string>? EngineStateChanged;
 
     public TrueVpnEngine()
     {
@@ -69,8 +73,19 @@ public sealed class TrueVpnEngine : IDisposable
         CleanupOrphanXGateProcesses();
         CleanupStaleRoutes();
         if (WindowsNetworkCleaner.IsAdministrator())
+        {
             WindowsNetworkCleaner.RemoveStrictFirewallRules();
-        Log("[Engine] XGate True-VPN initialized (Admin Wintun, Clean Network Enforced).");
+            WindowsNetworkCleaner.RemoveKillSwitch();
+            WindowsNetworkCleaner.RemoveIpv6LeakBlock();
+        }
+        Log("[Engine] XGate True-VPN initialized (Admin Wintun, strict TLS, zero startup proxy clobbering).");
+    }
+
+    private void SetEngineState(EngineState newState, string statusNote)
+    {
+        State = newState;
+        StatusChanged?.Invoke(statusNote);
+        EngineStateChanged?.Invoke(newState, statusNote);
     }
 
     public List<string> GetRecentLogs() => _logs.ToArray().TakeLast(120).ToList();
@@ -81,9 +96,9 @@ public sealed class TrueVpnEngine : IDisposable
         while (_logs.Count > 180 && _logs.TryDequeue(out _)) { }
     }
 
-    public void ForceCleanWindowsNetwork(bool clearEnvVars = true)
+    public void ForceCleanWindowsNetwork(bool clearEnvVars = false)
     {
-        WindowsNetworkCleaner.ForceCleanNetwork(clearEnvVars: clearEnvVars, disableSmhnr: true, log: Log);
+        WindowsNetworkCleaner.ForceCleanNetwork(clearEnvVars: clearEnvVars, disableSmhnr: true, saveBackup: true, log: Log);
     }
 
     public async Task ConnectAsync(ServerNode node, VpnRouteMode routeMode, bool enforceCleanNetwork = true)
@@ -91,16 +106,34 @@ public sealed class TrueVpnEngine : IDisposable
         await _opLock.WaitAsync();
         try
         {
-            DisconnectInternal();
+            await ConnectCoreAsync(node, routeMode, enforceCleanNetwork, keepWatchdogAlive: false, keepKillSwitchOnFailure: false);
+            StartWatchdog(node, routeMode);
+        }
+        finally
+        {
+            _opLock.Release();
+        }
+    }
+
+    private async Task ConnectCoreAsync(
+        ServerNode node,
+        VpnRouteMode routeMode,
+        bool enforceCleanNetwork,
+        bool keepWatchdogAlive,
+        bool keepKillSwitchOnFailure)
+    {
+        try
+        {
+            DisconnectInternal(stopWatchdog: !keepWatchdogAlive, releaseKillSwitch: !keepKillSwitchOnFailure, restoreBackup: !keepWatchdogAlive);
 
             Log($"[VPN] Connecting {node.Name} ({node.ProtocolBadge}) [{routeMode}]...");
-            StatusChanged?.Invoke($"Preparing {node.Name}…");
+            SetEngineState(keepWatchdogAlive ? EngineState.Reconnecting : EngineState.Connecting, $"Preparing {node.Name}…");
 
-            // 1. Force clean Windows network (WinINet Direct, ProxyEnable=0, PAC cleared, WinHTTP reset, Proxy env vars cleared, SMHNR disabled)
+            // 1. Back up and temporarily set WinINet Direct (NEVER deletes User/Machine proxy env vars silently!)
             if (enforceCleanNetwork)
             {
-                StatusChanged?.Invoke("Cleaning system network…");
-                WindowsNetworkCleaner.ForceCleanNetwork(clearEnvVars: true, disableSmhnr: true, log: Log);
+                StatusChanged?.Invoke("Backing up & cleaning system proxy…");
+                WindowsNetworkCleaner.ForceCleanNetwork(clearEnvVars: false, disableSmhnr: true, saveBackup: true, log: Log);
             }
 
             // 2. Discover true active physical uplink via kernel GetBestRoute BEFORE altering OS routes
@@ -176,7 +209,7 @@ public sealed class TrueVpnEngine : IDisposable
             }
             Log($"[xray] Listening on 127.0.0.1:{XrayConfigBuilder.LocalSocksPort} (bound outbound -> '{uplink.Alias}').");
 
-            // 5. Start tun2socks v2.7+ Wintun adapter (MTU 1280 matches Iran relay MSS=1280 clamp; generous buffers & UDP timeout stop random stalls/drops!)
+            // 5. Start tun2socks v2.7+ Wintun adapter
             StatusChanged?.Invoke("Attaching Wintun adapter…");
             var tunArgs = $"--device tun://{TunInterfaceName} --proxy socks5://127.0.0.1:{XrayConfigBuilder.LocalSocksPort} --mtu 1280 --tcp-sndbuf 4MB --tcp-rcvbuf 4MB --udp-timeout 120s --loglevel warn";
             var tPsi = new ProcessStartInfo(activeTunExe, tunArgs)
@@ -204,7 +237,7 @@ public sealed class TrueVpnEngine : IDisposable
             _tunProc.BeginOutputReadLine();
             _tunProc.BeginErrorReadLine();
 
-            // 6. Wait for Wintun interface XGate-VPN to come up (fail fast if tun2socks crashes)
+            // 6. Wait for Wintun interface XGate-VPN to come up
             int tunIfIdx = await WaitForTunInterfaceIndexAsync(_tunProc, TimeSpan.FromSeconds(7));
             if (tunIfIdx <= 0)
             {
@@ -212,7 +245,7 @@ public sealed class TrueVpnEngine : IDisposable
                 throw new InvalidOperationException($"Wintun adapter '{TunInterfaceName}' did not initialize.{detail}");
             }
 
-            // 7. Give Wintun a short moment to settle, then configure IP, DNS, metric=1, host /32 bypass, and split default routes
+            // 7. Configure IP, DNS, metric=1, host /32 bypass, split default routes, IPv6 leak block & Kill Switch
             await Task.Delay(250);
             var (ipRc, ipOut) = await RunCmdAsync("netsh.exe", $"interface ip set address name=\"{TunInterfaceName}\" static {TunLocalIp} {TunMask}");
             if (ipRc != 0 && !ipOut.Contains("already", StringComparison.OrdinalIgnoreCase))
@@ -223,6 +256,9 @@ public sealed class TrueVpnEngine : IDisposable
             await RunCmdAsync("netsh.exe", $"interface ip set dns name=\"{TunInterfaceName}\" static 1.1.1.1 validate=no");
             await RunCmdAsync("netsh.exe", $"interface ip add dns name=\"{TunInterfaceName}\" 8.8.8.8 index=2 validate=no");
             await RunCmdAsync("netsh.exe", $"interface ipv4 set interface \"{TunInterfaceName}\" metric=1");
+
+            // Block outbound global IPv6 in ALL route modes (prevents IPv6 leaks outside the IPv4 Wintun tunnel!)
+            WindowsNetworkCleaner.EnableIpv6LeakBlock(Log);
 
             // Belt-and-suspenders /32 physical bypass route for the VPN server IP
             _bypassServerIp = serverIp;
@@ -236,11 +272,18 @@ public sealed class TrueVpnEngine : IDisposable
 
             if (routeMode == VpnRouteMode.BypassIran)
             {
-                // Native OS kernel bypass: Iran IPs (including IDM multi-stream downloads) exit Ethernet/Wi-Fi
-                // directly at MTU 1500 — zero tun2socks/gVisor/xray overhead, and XGate's meter shows only VPN traffic!
                 StatusChanged?.Invoke("Applying direct Iran bypass routes…");
                 var geoIpPath = Path.Combine(geoDir, "geoip.dat");
                 IranRouteManager.InstallRoutes(geoIpPath, uplink.IfIndex, uplink.Gateway, serverIp, Log);
+                // BypassIran requires direct physical-NIC egress for Iran IPs, so physical-NIC kill switch stays off
+                WindowsNetworkCleaner.RemoveKillSwitch();
+                _killSwitchActive = false;
+            }
+            else if (KillSwitchEnabled)
+            {
+                // Global & Strict modes: arm physical-NIC Kill Switch so traffic cannot leak if the tunnel drops!
+                WindowsNetworkCleaner.EnableKillSwitchForServer(uplink.Alias, serverIp, Log);
+                _killSwitchActive = true;
             }
 
             if (routeMode == VpnRouteMode.StrictAntiLeak)
@@ -253,7 +296,7 @@ public sealed class TrueVpnEngine : IDisposable
                 await RunCmdAsync("ipconfig.exe", "/flushdns");
             }
 
-            // 8. Verify live traffic passes through the new OS-level True VPN tunnel (no proxy!) + quick Gemini check
+            // 8. Verify live traffic passes through the new OS-level True VPN tunnel (strict TLS, no proxy!)
             StatusChanged?.Invoke("Verifying tunnel exit IP…");
             var (ok, exitIp, geminiStatus) = await ProbeLiveCleanTunnelAsync();
             VerifiedExitIp = exitIp;
@@ -267,22 +310,20 @@ public sealed class TrueVpnEngine : IDisposable
             ConnectedSinceUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             RxBytes = 0; TxBytes = 0; RxRateBps = 0; TxRateBps = 0;
             _prevRx = 0; _prevTx = 0; _prevSampleUtc = DateTime.UtcNow;
-            StartWatchdog(node, routeMode);
+
+            var exitSuffix = !string.IsNullOrWhiteSpace(exitIp) ? $"Exit {exitIp}" : "True TUN Active";
+            SetEngineState(EngineState.Connected, $"Connected · {node.Name} · {exitSuffix}");
 
             if (ok)
-                Log($"[VPN] Connected & Verified! True TUN '{TunInterfaceName}' (if={tunIfIdx}, MTU 1280, KeepAlive 25s/10s, QUIC blocked, Geo={(routeMode == VpnRouteMode.BypassIran ? GeoDataManager.GetActiveGeoSummary(_assetDir) : "Global")}) -> Exit IP: {exitIp ?? "Verified 204"} | Gemini: {geminiStatus}");
+                Log($"[VPN] Connected & Verified! True TUN '{TunInterfaceName}' (if={tunIfIdx}, MTU 1280, IPv6-Block ON, KillSwitch={(_killSwitchActive ? "ON" : "OFF")}, Geo={(routeMode == VpnRouteMode.BypassIran ? GeoDataManager.GetActiveGeoSummary(_assetDir) : "Global")}) -> Exit IP: {exitIp ?? "Verified 204"} | Gemini: {geminiStatus}");
             else
                 Log($"[Warning] Wintun routes are active (if={tunIfIdx}), but node '{node.Name}' did not reply to connectivity probe within 5s. Open Diagnostics → Run Full Diagnosis.");
         }
         catch (Exception ex)
         {
             Log($"[Error] Connect failed: {ex.Message}");
-            DisconnectInternal();
+            DisconnectInternal(stopWatchdog: !keepWatchdogAlive, releaseKillSwitch: !keepKillSwitchOnFailure, restoreBackup: !keepWatchdogAlive);
             throw;
-        }
-        finally
-        {
-            _opLock.Release();
         }
     }
 
@@ -291,12 +332,39 @@ public sealed class TrueVpnEngine : IDisposable
         await _opLock.WaitAsync();
         try
         {
-            DisconnectInternal();
+            DisconnectInternal(stopWatchdog: true, releaseKillSwitch: true, restoreBackup: true);
+            SetEngineState(EngineState.Disconnected, "Disconnected");
         }
         finally
         {
             _opLock.Release();
         }
+    }
+
+    /// <summary>
+    /// Pure, deterministic retry runner used by the watchdog (unit-tested directly to guarantee
+    /// all maxAttempts execute cleanly without self-cancelling on failed attempts).
+    /// </summary>
+    public static async Task<bool> RunReconnectAttemptsAsync(
+        Func<int, CancellationToken, Task<bool>> attemptAsync,
+        int maxAttempts,
+        Func<int, TimeSpan> backoff,
+        Action<int>? onAttemptStarting = null,
+        CancellationToken ct = default)
+    {
+        for (int attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            if (ct.IsCancellationRequested) return false;
+            onAttemptStarting?.Invoke(attempt);
+            var delay = backoff(attempt);
+            if (delay > TimeSpan.Zero)
+                await Task.Delay(delay, ct);
+            if (ct.IsCancellationRequested) return false;
+
+            if (await attemptAsync(attempt, ct))
+                return true;
+        }
+        return false;
     }
 
     private void StartWatchdog(ServerNode node, VpnRouteMode routeMode)
@@ -333,36 +401,77 @@ public sealed class TrueVpnEngine : IDisposable
                     }
 
                     if (reason == null) continue;
-                    if (_reconnectAttempts >= 5)
+
+                    IsReconnecting = true;
+                    bool recovered = await RunReconnectAttemptsAsync(
+                        attemptAsync: async (attempt, token) =>
+                        {
+                            _reconnectAttempts = attempt;
+                            ReconnectCount++;
+                            await _opLock.WaitAsync(token);
+                            try
+                            {
+                                // keepWatchdogAlive: true prevents self-cancellation of THIS watchdog loop!
+                                // keepKillSwitchOnFailure: true prevents leaks between failed attempts!
+                                await ConnectCoreAsync(
+                                    node,
+                                    routeMode,
+                                    enforceCleanNetwork: false,
+                                    keepWatchdogAlive: true,
+                                    keepKillSwitchOnFailure: _killSwitchActive);
+                                return true;
+                            }
+                            catch (Exception ex)
+                            {
+                                Log($"[Watchdog] Recovery attempt {attempt}/5 failed: {ex.Message}");
+                                return false;
+                            }
+                            finally
+                            {
+                                _opLock.Release();
+                            }
+                        },
+                        maxAttempts: 5,
+                        backoff: attempt => TimeSpan.FromSeconds(attempt switch { 1 => 2, 2 => 4, 3 => 8, _ => 12 }),
+                        onAttemptStarting: attempt =>
+                        {
+                            int waitSec = attempt switch { 1 => 2, 2 => 4, 3 => 8, _ => 12 };
+                            Log($"[Watchdog] {reason} — auto-recovering in {waitSec}s (attempt {attempt}/5)...");
+                            SetEngineState(EngineState.Reconnecting, $"Reconnecting ({attempt}/5)…");
+                        },
+                        ct: ct);
+
+                    if (recovered)
                     {
-                        Log($"[Watchdog] Stopped auto-reconnect after 5 attempts ({reason}).");
-                        StatusChanged?.Invoke("Connection Lost (Retry Manually)");
-                        break;
+                        Log($"[Watchdog] Tunnel recovered cleanly for '{node.Name}'.");
+                        continue; // Keep monitoring in this same watchdog loop!
                     }
 
-                    _reconnectAttempts++;
-                    ReconnectCount++;
-                    IsReconnecting = true;
-                    int waitSec = _reconnectAttempts switch { 1 => 2, 2 => 4, 3 => 8, _ => 12 };
-                    Log($"[Watchdog] {reason} — auto-recovering in {waitSec}s (attempt {_reconnectAttempts}/5)...");
-                    StatusChanged?.Invoke($"Reconnecting ({_reconnectAttempts}/5)…");
-                    await Task.Delay(TimeSpan.FromSeconds(waitSec), ct);
                     if (ct.IsCancellationRequested) break;
 
+                    // All 5 attempts failed: tear down dead tunnel, KEEP Kill Switch armed if active so nothing leaks!
+                    await _opLock.WaitAsync();
                     try
                     {
-                        await ConnectAsync(node, routeMode, enforceCleanNetwork: false);
-                        StatusChanged?.Invoke($"Connected · {node.Name} · Recovered");
-                        break; // ConnectAsync starts a fresh watchdog loop
+                        DisconnectInternal(stopWatchdog: false, releaseKillSwitch: false, restoreBackup: !_killSwitchActive);
                     }
-                    catch (Exception ex)
+                    finally
                     {
-                        Log($"[Watchdog] Recovery attempt {_reconnectAttempts} failed: {ex.Message}");
-                        IsReconnecting = false;
+                        _opLock.Release();
                     }
+
+                    var lostMsg = _killSwitchActive
+                        ? "Connection Lost · Kill Switch Active (Click Disconnect to release)"
+                        : "Connection Lost (Retry Manually)";
+                    Log($"[Watchdog] Stopped auto-reconnect after 5 attempts ({reason}). KillSwitch={(_killSwitchActive ? "LOCKED" : "OFF")}");
+                    SetEngineState(EngineState.ConnectionLost, lostMsg);
+                    break;
                 }
                 catch (OperationCanceledException) { break; }
-                catch { }
+                catch (Exception ex)
+                {
+                    Log($"[Watchdog] Unexpected error: {ex.Message}");
+                }
             }
         }, ct);
     }
@@ -378,9 +487,11 @@ public sealed class TrueVpnEngine : IDisposable
         }
     }
 
-    private void DisconnectInternal()
+    private void DisconnectInternal(bool stopWatchdog = true, bool releaseKillSwitch = true, bool restoreBackup = true)
     {
-        StopWatchdog();
+        if (stopWatchdog)
+            StopWatchdog();
+
         CleanupStaleRoutes();
 
         if (!string.IsNullOrWhiteSpace(_strictLockedAlias))
@@ -393,6 +504,13 @@ public sealed class TrueVpnEngine : IDisposable
             WindowsNetworkCleaner.RemoveStrictFirewallRules();
         }
 
+        if (releaseKillSwitch)
+        {
+            WindowsNetworkCleaner.RemoveKillSwitch();
+            WindowsNetworkCleaner.RemoveIpv6LeakBlock();
+            _killSwitchActive = false;
+        }
+
         if (!string.IsNullOrWhiteSpace(_bypassServerIp))
         {
             RunCmdSync("route.exe", $"delete {_bypassServerIp}");
@@ -401,6 +519,11 @@ public sealed class TrueVpnEngine : IDisposable
 
         KillProcess(ref _tunProc);
         KillProcess(ref _xrayProc);
+
+        if (restoreBackup)
+        {
+            WindowsNetworkCleaner.RestoreNetworkBackup(Log);
+        }
 
         if (IsConnected)
         {
@@ -450,19 +573,11 @@ public sealed class TrueVpnEngine : IDisposable
     {
         try
         {
-            // Direct socket with UseProxy = false tests the REAL OS Wintun routing table!
-            using var handler = new SocketsHttpHandler
-            {
-                UseProxy = false,
-                Proxy = null,
-                AllowAutoRedirect = false,
-                ConnectTimeout = TimeSpan.FromSeconds(4),
-                SslOptions = new SslClientAuthenticationOptions
-                {
-                    RemoteCertificateValidationCallback = (_, _, _, _) => true
-                }
-            };
-            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(5) };
+            // Direct socket with UseProxy = false & strict OS TLS tests the REAL OS Wintun routing table!
+            using var http = CoreHttp.CreateDirectClient(
+                TimeSpan.FromSeconds(5),
+                allowAutoRedirect: false,
+                connectTimeout: TimeSpan.FromSeconds(4));
 
             string? exitIp = null;
             bool ok = false;

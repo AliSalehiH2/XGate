@@ -1,10 +1,9 @@
 using System.Diagnostics;
 using System.Net;
-using System.Net.Http.Headers;
 using System.Net.NetworkInformation;
-using System.Net.Security;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
 namespace XGate.Core;
@@ -148,24 +147,48 @@ public sealed class DiagnosticReport
             "اگر هنوز مشکل دارید روی Copy Report بزنید و گزارش را ارسال کنید.");
     }
 
+    private static readonly Regex Ipv4Regex = new(@"\b(?:\d{1,3}\.){3}\d{1,3}\b", RegexOptions.Compiled);
+    private static readonly Regex Ipv6Regex = new(@"\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{0,4}\b", RegexOptions.Compiled);
+
+    public static string RedactSensitiveIps(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return text;
+        var s = Ipv4Regex.Replace(text, m =>
+        {
+            // Keep well-known public resolver / localhost / sinkhole diagnostic IPs readable
+            var v = m.Value;
+            if (v is "1.1.1.1" or "1.0.0.1" or "8.8.8.8" or "8.8.4.4" or "127.0.0.1" or "198.18.0.1" or "198.18.0.2" ||
+                v.StartsWith("10.10.34.", StringComparison.Ordinal) || v.StartsWith("10.10.35.", StringComparison.Ordinal))
+                return v;
+            return "[REDACTED-IP]";
+        });
+        s = Ipv6Regex.Replace(s, "[REDACTED-IPv6]");
+        return s;
+    }
+
     /// <summary>
-    /// Builds a Telegram-safe summary report with verdict first and zero subscription URLs, UUIDs, or private keys.
+    /// Builds a Telegram-safe summary report with verdict first and zero subscription URLs, UUIDs,
+    /// private keys, or the user's real home IP when disconnected.
     /// </summary>
     public string ToSupportText(string appVersion, bool isConnected, string? activeNodeName, string? exitIp)
     {
         var v = ComputeVerdict(isConnected);
+        var safeExit = isConnected ? (exitIp ?? "-") : "[redacted while disconnected]";
         var sb = new StringBuilder();
         sb.AppendLine($"XGate Windows v{appVersion} — Report ({RunAt:yyyy-MM-dd HH:mm})");
         sb.AppendLine($"VERDICT [{v.BadgeEn}]: {v.TitleEn}");
         sb.AppendLine($"نتیجه: {v.TitleFa}");
-        sb.AppendLine($"State: {(isConnected ? "Connected" : "Disconnected")} | Node: {activeNodeName ?? "-"} | Exit: {exitIp ?? "-"}");
+        sb.AppendLine($"State: {(isConnected ? "Connected" : "Disconnected")} | Node: {activeNodeName ?? "-"} | Exit: {safeExit}");
         sb.AppendLine($"Score: {PassCount} OK, {WarnCount} Warn, {FailCount} Fail");
         var problems = Items.Where(i => i.Severity != DiagnosticSeverity.Pass).ToList();
         if (problems.Count > 0)
         {
             sb.AppendLine("--- ISSUES ---");
             foreach (var it in problems)
-                sb.AppendLine($"[{it.BadgeText}] {it.Title}: {it.Detail}");
+            {
+                var detail = isConnected ? it.Detail : RedactSensitiveIps(it.Detail);
+                sb.AppendLine($"[{it.BadgeText}] {it.Title}: {detail}");
+            }
         }
         else
         {
@@ -304,8 +327,9 @@ public static class NetworkDoctor
         }
         catch { }
 
-        WindowsNetworkCleaner.ForceCleanNetwork(clearEnvVars: true, disableSmhnr: true, log: engine.Log);
-        steps.Add("Cleared WinINet/PAC/HKLM/WinHTTP/Env proxies");
+        WindowsNetworkCleaner.CleanupAllOnUninstall(engine.Log);
+        WindowsNetworkCleaner.ForceCleanNetwork(clearEnvVars: true, disableSmhnr: false, saveBackup: false, log: engine.Log);
+        steps.Add("Restored backups, removed XGate firewall rules, and cleared WinINet/PAC/HKLM/WinHTTP/Env proxies");
 
         if (WindowsNetworkCleaner.IsAdministrator())
         {
@@ -1070,15 +1094,11 @@ public static class NetworkDoctor
     {
         try
         {
-            using var handler = new SocketsHttpHandler
-            {
-                UseProxy = false,
-                Proxy = null,
-                AllowAutoRedirect = false,
-                ConnectTimeout = TimeSpan.FromSeconds(6),
-                SslOptions = new SslClientAuthenticationOptions { RemoteCertificateValidationCallback = (_, _, _, _) => true }
-            };
-            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(9) };
+            using var http = CoreHttp.CreateDirectClient(
+                TimeSpan.FromSeconds(9),
+                allowAutoRedirect: false,
+                connectTimeout: TimeSpan.FromSeconds(6));
+            http.DefaultRequestHeaders.UserAgent.Clear();
             http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36");
 
             // 1. Check basic Google 204
@@ -1363,19 +1383,8 @@ public static class NetworkDoctor
         catch { return null; }
     }
 
-    private static HttpClient CreateDirectHttp(TimeSpan timeout)
-    {
-        var handler = new SocketsHttpHandler
-        {
-            UseProxy = false,
-            Proxy = null,
-            ConnectTimeout = TimeSpan.FromSeconds(5),
-            SslOptions = new SslClientAuthenticationOptions { RemoteCertificateValidationCallback = (_, _, _, _) => true }
-        };
-        var http = new HttpClient(handler) { Timeout = timeout };
-        http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("XGate-Doctor", UpdateChecker.CurrentVersion));
-        return http;
-    }
+    private static HttpClient CreateDirectHttp(TimeSpan timeout) =>
+        CoreHttp.CreateDirectClient(timeout, "XGate-Doctor", UpdateChecker.CurrentVersion, connectTimeout: TimeSpan.FromSeconds(5));
 
     private static int? ReadDword(string subKey, string valueName)
     {

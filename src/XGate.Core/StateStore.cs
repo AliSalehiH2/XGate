@@ -4,16 +4,28 @@ namespace XGate.Core;
 
 public static class StateStore
 {
-    private static string StatePath =>
+    public static string StatePath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XGate", "state.json");
 
-    public static AppState Load()
+    public static AppState Load(string? path = null)
     {
+        var target = path ?? StatePath;
         try
         {
-            if (!File.Exists(StatePath)) return new AppState();
-            var json = File.ReadAllText(StatePath);
-            return JsonSerializer.Deserialize<AppState>(json) ?? new AppState();
+            if (!File.Exists(target)) return new AppState();
+            var raw = File.ReadAllText(target).Trim();
+            if (string.IsNullOrEmpty(raw)) return new AppState();
+
+            bool wasPlaintext = !DpapiProtector.IsProtectedPayload(raw);
+            var json = wasPlaintext ? raw : DpapiProtector.UnprotectString(raw);
+            var state = JsonSerializer.Deserialize<AppState>(json) ?? new AppState();
+
+            // Transparently migrate legacy plaintext state.json to DPAPI-encrypted at rest
+            if (wasPlaintext && path == null)
+            {
+                try { Save(state, target); } catch { }
+            }
+            return state;
         }
         catch
         {
@@ -21,10 +33,14 @@ public static class StateStore
         }
     }
 
-    public static void Save(AppState state)
+    public static void Save(AppState state, string? path = null)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(StatePath)!);
+        var target = path ?? StatePath;
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         var json = JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(StatePath, json);
+        var protectedPayload = DpapiProtector.ProtectString(json);
+        var tmp = target + ".tmp";
+        File.WriteAllText(tmp, protectedPayload);
+        File.Move(tmp, target, overwrite: true);
     }
 }

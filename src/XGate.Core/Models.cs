@@ -15,6 +15,15 @@ public enum VpnRouteMode
     StrictAntiLeak
 }
 
+public enum EngineState
+{
+    Disconnected,
+    Connecting,
+    Connected,
+    Reconnecting,
+    ConnectionLost
+}
+
 public sealed class ServerNode
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N")[..12];
@@ -32,6 +41,7 @@ public sealed class ServerNode
 
     // Shadowsocks credentials
     public string SsMethod { get; set; } = "";
+    public string SsPlugin { get; set; } = "";
 
     // Transport & TLS / Reality
     public string Network { get; set; } = "tcp"; // tcp, ws, grpc, xhttp, httpupgrade
@@ -46,6 +56,8 @@ public sealed class ServerNode
     public string WsPath { get; set; } = "/";
     public string GrpcServiceName { get; set; } = "";
     public bool AllowInsecure { get; set; } = false;
+    public string PinnedPeerCertSha256 { get; set; } = "";
+    public string VerifyPeerCertByName { get; set; } = "";
 
     // Runtime
     public int? LatencyMs { get; set; }
@@ -79,4 +91,5 @@ public sealed class AppState
     public List<ServerNode> CustomNodes { get; set; } = [];
     public string? SelectedNodeId { get; set; }
     public VpnRouteMode RouteMode { get; set; } = VpnRouteMode.GlobalTrueVpn;
+    public bool KillSwitchEnabled { get; set; } = true;
 }

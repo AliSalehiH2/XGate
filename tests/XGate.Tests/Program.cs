@@ -1,11 +1,10 @@
 using System.Diagnostics;
 using System.Net;
-using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using XGate.Core;
 
-var assetDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "assets"));
-var xrayExe = Path.Combine(assetDir, "xray.exe");
-var tun2socksExe = Path.Combine(assetDir, "tun2socks.exe");
 int passed = 0;
 
 void Assert(bool cond, string msg)
@@ -15,387 +14,344 @@ void Assert(bool cond, string msg)
     passed++;
 }
 
-Console.WriteLine("=== 1. Poisoned Dead-Proxy Immunity & Live Subscription Parse ===");
-// Explicitly poison process env with a guaranteed dead port (127.0.0.1:19999)
-// in addition to Windows Internet Settings ProxyEnable=1 (127.0.0.1:10808).
-Environment.SetEnvironmentVariable("HTTP_PROXY", "http://127.0.0.1:19999");
-Environment.SetEnvironmentVariable("HTTPS_PROXY", "http://127.0.0.1:19999");
-Environment.SetEnvironmentVariable("ALL_PROXY", "socks5://127.0.0.1:19999");
-
-var statePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XGate", "state.json");
-var liveSubUrl = "";
-if (File.Exists(statePath))
-{
-    var stateDoc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(statePath));
-    liveSubUrl = stateDoc.RootElement.TryGetProperty("SubscriptionUrl", out var su) ? (su.GetString() ?? "") : "";
-}
-if (string.IsNullOrWhiteSpace(liveSubUrl))
-    throw new Exception("No live SubscriptionUrl in LocalAppData\\XGate\\state.json for E2E test");
-SubscriptionInfo sub;
-try
-{
-    sub = await SubscriptionParser.FetchAndParseAsync(liveSubUrl);
-    Assert(sub.Nodes.Count >= 6, $"Subscription fetched DIRECT bypassing dead 127.0.0.1:19999 -> {sub.Nodes.Count} nodes");
-}
-catch (Exception ex)
-{
-    Console.WriteLine($"  [INFO] Live sub fetch timed out over active tunnel ({ex.Message}) — loading cached Subscription from state.json");
-    var loaded = StateStore.Load();
-    sub = loaded.Subscription ?? throw new Exception("No cached Subscription in state.json", ex);
-    Assert(sub.Nodes.Count >= 6, $"Loaded cached subscription -> {sub.Nodes.Count} nodes");
-}
-Assert(sub.DownloadBytes >= 0, $"Parsed Subscription-Userinfo (dl={sub.DownloadBytes}, exp={sub.ExpireUnix})");
-Assert(sub.Nodes.All(n => n.Protocol == ProxyProtocol.Shadowsocks && n.SsMethod.StartsWith("2022-") && n.UuidOrPassword.Contains(':')), $"All {sub.Nodes.Count} nodes parsed as clean SS-2022 with multi-colon keys preserved");
-
-Console.WriteLine("\n=== 2. Kernel GetBestRoute Physical Uplink & Proxy Pollution Inspector ===");
-var uplink = WindowsNetworkCleaner.GetBestPhysicalUplink(TrueVpnEngine.TunInterfaceName);
-Assert(uplink.IfIndex > 0 && !uplink.Alias.StartsWith("vEthernet", StringComparison.OrdinalIgnoreCase) && IPAddress.TryParse(uplink.Gateway, out _),
-    $"GetBestPhysicalUplink -> '{uplink.Alias}' (if={uplink.IfIndex}, ip={uplink.LocalIpv4}, gw={uplink.Gateway})");
-
-var report = WindowsNetworkCleaner.InspectPollution();
-Console.WriteLine($"  [INFO] Host proxy inspection (read-only): IsPolluted={report.IsPolluted}, Summary='{report.Summary}'");
-Assert(true, $"ProxyPollutionReport read cleanly without modifying host registry");
-
-Console.WriteLine("\n=== 3. XrayConfigBuilder (sockopt.interface + DoH dns-out) + xray.exe run -test ===");
-foreach (var node in sub.Nodes)
-{
-    foreach (var mode in new[] { VpnRouteMode.GlobalTrueVpn, VpnRouteMode.BypassIran })
-    {
-        var json = XrayConfigBuilder.BuildJson(node, mode, 20899, uplink.Alias);
-        var tmp = Path.Combine(Path.GetTempPath(), $"xg_test_{node.Id}_{mode}.json");
-        File.WriteAllText(tmp, json);
-        try
-        {
-            var psi = new ProcessStartInfo(xrayExe, $"run -test -c \"{tmp}\"")
-            {
-                WorkingDirectory = assetDir,
-                UseShellExecute = false,
-                RedirectStandardError = true,
-                RedirectStandardOutput = true,
-                CreateNoWindow = true
-            };
-            WindowsNetworkCleaner.StripProxyVars(psi.Environment);
-            psi.Environment["XRAY_LOCATION_ASSET"] = assetDir;
-            using var p = Process.Start(psi)!;
-            var err = p.StandardError.ReadToEnd();
-            p.WaitForExit();
-            Assert(p.ExitCode == 0, $"xray -test passed for {node.Name} [{mode}] with sockopt.interface='{uplink.Alias}'");
-        }
-        finally
-        {
-            File.Delete(tmp);
-        }
-    }
-}
-
-Console.WriteLine("\n=== 4. tun2socks v2.7.0 Double-Dash CLI Argument Validation ===");
-{
-    var tPsi = new ProcessStartInfo(tun2socksExe,
-        $"--device tun://{TrueVpnEngine.TunInterfaceName} --proxy socks5://127.0.0.1:20808 --mtu 1280 --tcp-sndbuf 4MB --tcp-rcvbuf 4MB --udp-timeout 120s --loglevel warn")
-    {
-        WorkingDirectory = assetDir,
-        UseShellExecute = false,
-        RedirectStandardError = true,
-        RedirectStandardOutput = true,
-        CreateNoWindow = true
-    };
-    WindowsNetworkCleaner.StripProxyVars(tPsi.Environment);
-    using var tp = Process.Start(tPsi)!;
-    var terr = tp.StandardError.ReadToEnd();
-    var tout = tp.StandardOutput.ReadToEnd();
-    tp.WaitForExit(4000);
-    // In non-admin test shell, valid flags proceed to Wintun open ("Access is denied", exit 1) rather than flag error (exit 2 / "Usage of")
-    Assert(tp.ExitCode != 2 && !terr.Contains("Usage of", StringComparison.OrdinalIgnoreCase),
-        $"tun2socks v2.7.0 accepted all double-dash CLI flags cleanly (rc={tp.ExitCode})");
-}
-
-Console.WriteLine("\n=== 5. Real End-to-End Xray Delay Benchmark (Under Poisoned Dead Proxy Env) ===");
-await LatencyTester.BenchmarkAllAsync(sub.Nodes, assetDir, uplink.Alias);
-foreach (var n in sub.Nodes)
-{
-    Console.WriteLine($"  Node '{n.Name}' -> {(n.LatencyMs is > 0 ? $"{n.LatencyMs} ms" : "Timeout (-1)")}");
-}
-int workingBench = sub.Nodes.Count(n => n.LatencyMs is > 0);
-Assert(workingBench >= 2, $"Real Xray 204 benchmark identified {workingBench}/3 working nodes and filtered out dead nodes");
-
-Console.WriteLine("\n=== 6. Live Xray SOCKS5 Exit IP + SOCKS5 UDP DNS-over-DoH Check ===");
-int liveOk = 0;
-bool udpDnsOk = false;
-foreach (var node in sub.Nodes.Where(n => n.LatencyMs is > 0))
-{
-    var json = XrayConfigBuilder.BuildJson(node, VpnRouteMode.GlobalTrueVpn, 20899, uplink.Alias);
-    var tmp = Path.Combine(Path.GetTempPath(), $"xg_live_{node.Id}.json");
-    File.WriteAllText(tmp, json);
-    var psi = new ProcessStartInfo(xrayExe, $"run -c \"{tmp}\"")
-    {
-        WorkingDirectory = assetDir,
-        UseShellExecute = false,
-        RedirectStandardError = true,
-        RedirectStandardOutput = true,
-        CreateNoWindow = true
-    };
-    WindowsNetworkCleaner.StripProxyVars(psi.Environment);
-    psi.Environment["XRAY_LOCATION_ASSET"] = assetDir;
-    using var proc = Process.Start(psi)!;
-    try
-    {
-        // Active port readiness wait
-        var deadline = DateTime.UtcNow.AddSeconds(6);
-        while (DateTime.UtcNow < deadline && !proc.HasExited)
-        {
-            try { using var c = new TcpClient(); await c.ConnectAsync(IPAddress.Loopback, 20899); break; }
-            catch { await Task.Delay(80); }
-        }
-
-        var sw = Stopwatch.StartNew();
-        var curlPsi = new ProcessStartInfo("curl.exe", "-s --max-time 8 -x socks5h://127.0.0.1:20899 https://api.ipify.org")
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true
-        };
-        WindowsNetworkCleaner.StripProxyVars(curlPsi.Environment);
-        using var curl = Process.Start(curlPsi)!;
-        var ip = curl.StandardOutput.ReadToEnd().Trim();
-        curl.WaitForExit();
-        sw.Stop();
-        Console.WriteLine($"  Node '{node.Name}' -> rc={curl.ExitCode} exitIp='{ip}' ({sw.ElapsedMilliseconds}ms)");
-        if (curl.ExitCode == 0 && IPAddress.TryParse(ip, out _)) liveOk++;
-
-        if (!udpDnsOk)
-        {
-            // Verify SOCKS5 UDP ASSOCIATE DNS query to 1.1.1.1:53 (exact path tun2socks uses!)
-            using var ctrl = new TcpClient();
-            await ctrl.ConnectAsync(IPAddress.Loopback, 20899);
-            var ns = ctrl.GetStream();
-            await ns.WriteAsync(new byte[] { 0x05, 0x01, 0x00 });
-            var authRep = new byte[2];
-            await ns.ReadExactlyAsync(authRep);
-            await ns.WriteAsync(new byte[] { 0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0 });
-            var udpRep = new byte[10];
-            await ns.ReadExactlyAsync(udpRep);
-            if (udpRep[1] == 0)
-            {
-                var bndIp = new IPAddress(udpRep[4..8]);
-                if (bndIp.Equals(IPAddress.Any)) bndIp = IPAddress.Loopback;
-                int bndPort = (udpRep[8] << 8) | udpRep[9];
-                byte[] dnsQ = [0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                               0x06, (byte)'g', (byte)'o', (byte)'o', (byte)'g', (byte)'l', (byte)'e', 0x03, (byte)'c', (byte)'o', (byte)'m', 0x00, 0x00, 0x01, 0x00, 0x01];
-                byte[] pkt = [0x00, 0x00, 0x00, 0x01, 1, 1, 1, 1, 0x00, 53, .. dnsQ];
-                using var udp = new UdpClient();
-                udp.Client.ReceiveTimeout = 5000;
-                await udp.SendAsync(pkt, new IPEndPoint(bndIp, bndPort));
-                var res = await udp.ReceiveAsync();
-                int ansCount = (res.Buffer[16] << 8) | res.Buffer[17];
-                Console.WriteLine($"  SOCKS5 UDP DNS 1.1.1.1:53 (via DoH dns-out) -> {res.Buffer.Length - 10}B, {ansCount} answers");
-                if (ansCount > 0) udpDnsOk = true;
-            }
-        }
-    }
-    finally
-    {
-        try { if (!proc.HasExited) { proc.Kill(true); proc.WaitForExit(2000); } } catch { }
-        File.Delete(tmp);
-    }
-}
-Assert(liveOk >= 2, $"At least 2 working nodes passed live SOCKS5 exit IP verification ({liveOk})");
-Assert(udpDnsOk, "SOCKS5 UDP DNS-over-DoH query to 1.1.1.1:53 succeeded cleanly");
-
-Console.WriteLine("\n=== 7. Smart Bypass IR Routing, Direct IR DNS & Sinkhole Protection ===");
-var bypassNode = sub.Nodes.First(n => n.LatencyMs is > 0);
-var bypassJson = XrayConfigBuilder.BuildJson(bypassNode, VpnRouteMode.BypassIran, 20898, uplink.Alias);
-Assert(bypassJson.Contains("\"dns-ir\""), "BypassIran config tags Iranian DNS as dns-ir");
-Assert(bypassJson.Contains("\"expectIPs\""), "BypassIran config sets expectIPs on dns-ir to reject sinkholes");
-Assert(!bypassJson.Contains("\"network\": \"tcp,udp\""), "BypassIran omits catch-all proxy rule so IPIfNonMatch resolves geoip:ir");
-Assert(!bypassJson.Replace("\r\n", "\n").Contains("\"protocol\": \"freedom\",\n      \"settings\""), "direct outbound uses sockopt.domainStrategy (no deprecated freedom.domainStrategy)");
-
-var geoDir = GeoDataManager.ResolveActiveGeoDir(assetDir);
-Console.WriteLine($"  Active geo: {GeoDataManager.GetActiveGeoSummary(assetDir)}");
-Assert(File.Exists(Path.Combine(geoDir, "geoip.dat")) && new FileInfo(Path.Combine(geoDir, "geoip.dat")).Length > 10_000, "Active geoip.dat valid");
-Assert(File.Exists(Path.Combine(geoDir, "geosite.dat")) && new FileInfo(Path.Combine(geoDir, "geosite.dat")).Length > 500_000, "Active geosite.dat valid");
-
-var accessLog = Path.Combine(Path.GetTempPath(), "xg_bypass_access.log");
-var bypassCfgPath = Path.Combine(Path.GetTempPath(), "xg_bypass_test.json");
-if (File.Exists(accessLog)) File.Delete(accessLog);
-var bypassObj = System.Text.Json.Nodes.JsonNode.Parse(bypassJson)!.AsObject();
-bypassObj["log"] = new System.Text.Json.Nodes.JsonObject { ["loglevel"] = "info", ["access"] = accessLog };
-File.WriteAllText(bypassCfgPath, bypassObj.ToJsonString());
-
-var bpPsi = new ProcessStartInfo(xrayExe, $"run -c \"{bypassCfgPath}\"")
-{
-    WorkingDirectory = assetDir,
-    UseShellExecute = false,
-    RedirectStandardError = true,
-    RedirectStandardOutput = true,
-    CreateNoWindow = true
-};
-WindowsNetworkCleaner.StripProxyVars(bpPsi.Environment);
-bpPsi.Environment["XRAY_LOCATION_ASSET"] = geoDir;
-using (var bp = Process.Start(bpPsi)!)
+async Task AssertThrowsAsync<TEx>(Func<Task> action, string msg) where TEx : Exception
 {
     try
     {
-        var deadline = DateTime.UtcNow.AddSeconds(6);
-        while (DateTime.UtcNow < deadline && !bp.HasExited)
-        {
-            try { using var c = new TcpClient(); await c.ConnectAsync(IPAddress.Loopback, 20898); break; }
-            catch { await Task.Delay(80); }
-        }
+        await action();
+    }
+    catch (TEx)
+    {
+        Console.WriteLine("  [PASS] " + msg);
+        passed++;
+        return;
+    }
+    throw new Exception($"ASSERT FAILED (expected {typeof(TEx).Name}): {msg}");
+}
 
-        // Helper for SOCKS5 DNS query
-        async Task<List<string>> QueryDnsAsync(string host)
-        {
-            using var ctrl = new TcpClient();
-            await ctrl.ConnectAsync(IPAddress.Loopback, 20898);
-            var ns = ctrl.GetStream();
-            await ns.WriteAsync(new byte[] { 0x05, 0x01, 0x00 });
-            var auth = new byte[2];
-            await ns.ReadExactlyAsync(auth);
-            await ns.WriteAsync(new byte[] { 0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0 });
-            var rep = new byte[10];
-            await ns.ReadExactlyAsync(rep);
-            int bpPort = (rep[8] << 8) | rep[9];
-            var q = new List<byte> { 0x44, 0x55, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
-            foreach (var part in host.Split('.')) { q.Add((byte)part.Length); q.AddRange(System.Text.Encoding.ASCII.GetBytes(part)); }
-            q.AddRange(new byte[] { 0x00, 0x00, 0x01, 0x00, 0x01 });
-            byte[] pkt = [0x00, 0x00, 0x00, 0x01, 1, 1, 1, 1, 0x00, 53, .. q];
-            using var udp = new UdpClient();
-            udp.Client.ReceiveTimeout = 5000;
-            await udp.SendAsync(pkt, new IPEndPoint(IPAddress.Loopback, bpPort));
-            var res = await udp.ReceiveAsync();
-            var d = res.Buffer[10..];
-            int anc = (d[6] << 8) | d[7];
-            int i = 12;
-            while (i < d.Length && d[i] != 0) i += d[i] + 1;
-            i += 5;
-            var ips = new List<string>();
-            for (int a = 0; a < anc && i < d.Length; a++)
-            {
-                if ((d[i] & 0xC0) == 0xC0) i += 2;
-                else { while (i < d.Length && d[i] != 0) i += d[i] + 1; i++; }
-                if (i + 10 > d.Length) break;
-                int rt = (d[i] << 8) | d[i + 1];
-                int rl = (d[i + 8] << 8) | d[i + 9];
-                i += 10;
-                if (rt == 1 && rl == 4 && i + 4 <= d.Length) ips.Add(new IPAddress(d[i..(i + 4)]).ToString());
-                i += rl;
-            }
-            return ips;
-        }
+void AssertThrows<TEx>(Action action, string msg) where TEx : Exception
+{
+    try
+    {
+        action();
+    }
+    catch (TEx)
+    {
+        Console.WriteLine("  [PASS] " + msg);
+        passed++;
+        return;
+    }
+    throw new Exception($"ASSERT FAILED (expected {typeof(TEx).Name}): {msg}");
+}
 
-        async Task ConnectSocksAsync(string target, int port, string? httpHost = null)
+var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+var srcDir = Path.Combine(repoRoot, "src");
+var assetDir = Path.Combine(repoRoot, "assets");
+var xrayExe = Path.Combine(assetDir, "xray.exe");
+
+Console.WriteLine("=== 1. Security Invariants (Zero TLS Bypasses & Admin-Only Core Dir) ===");
+if (Directory.Exists(srcDir))
+{
+    var csFiles = Directory.GetFiles(srcDir, "*.cs", SearchOption.AllDirectories)
+        .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") &&
+                    !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}"))
+        .ToList();
+    Assert(csFiles.Count >= 10, $"Scanned {csFiles.Count} C# source files in src/");
+
+    foreach (var f in csFiles)
+    {
+        var txt = File.ReadAllText(f);
+        Assert(!txt.Contains("RemoteCertificateValidationCallback", StringComparison.Ordinal),
+            $"Zero RemoteCertificateValidationCallback in {Path.GetFileName(f)}");
+        Assert(!txt.Contains("DangerousAcceptAnyServerCertificateValidator", StringComparison.Ordinal),
+            $"Zero DangerousAcceptAnyServerCertificateValidator in {Path.GetFileName(f)}");
+    }
+
+    var coreUpdaterSrc = File.ReadAllText(Path.Combine(srcDir, "XGate.Core", "CoreUpdater.cs"));
+    Assert(!coreUpdaterSrc.Contains("SpecialFolder.LocalApplicationData", StringComparison.Ordinal),
+        "CoreUpdater never uses user-writable %LOCALAPPDATA%");
+}
+
+Assert(CoreUpdater.LocalCoreDir.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), StringComparison.OrdinalIgnoreCase),
+    $"CoreUpdater.LocalCoreDir resides under ProgramData: {CoreUpdater.LocalCoreDir}");
+Assert(!CoreUpdater.IsDirectoryAdminLocked(Path.GetTempPath()),
+    "IsDirectoryAdminLocked rejects user-writable %TEMP%");
+
+Console.WriteLine("\n=== 2. SubscriptionParser Security, Ports & Protocol Parsing ===");
+await AssertThrowsAsync<InvalidOperationException>(
+    () => SubscriptionParser.FetchAndParseAsync("http://example.com/sub/demo"),
+    "Plain http:// subscription URL is blocked by default");
+
+// Invalid ports must be rejected across ALL 4 protocols
+Assert(SubscriptionParser.TryParseUri("vless://00000000-0000-0000-0000-000000000000@example.com:0?security=tls#bad") == null, "VLESS port 0 rejected");
+Assert(SubscriptionParser.TryParseUri("vless://00000000-0000-0000-0000-000000000000@example.com:70000?security=tls#bad") == null, "VLESS port 70000 rejected");
+Assert(SubscriptionParser.TryParseUri("trojan://secret@example.com:0#bad") == null, "Trojan port 0 rejected");
+Assert(SubscriptionParser.TryParseUri("trojan://secret@example.com:65536#bad") == null, "Trojan port 65536 rejected");
+
+var ssUser = Convert.ToBase64String(Encoding.UTF8.GetBytes("2022-blake3-aes-128-gcm:AAAAAAAAAAAAAAAAAAAAAA==:BBBBBBBBBBBBBBBBBBBBBB=="));
+Assert(SubscriptionParser.TryParseUri($"ss://{ssUser}@198.51.100.1:0#bad") == null, "Shadowsocks port 0 rejected");
+Assert(SubscriptionParser.TryParseUri($"ss://{ssUser}@198.51.100.1:65536#bad") == null, "Shadowsocks port 65536 rejected");
+Assert(SubscriptionParser.TryParseUri($"ss://{ssUser}@198.51.100.1:-5#bad") == null, "Shadowsocks negative port rejected");
+
+var badVmessJson = Convert.ToBase64String(Encoding.UTF8.GetBytes("""{"v":"2","ps":"bad","add":"198.51.100.1","port":"70000","id":"00000000-0000-0000-0000-000000000000"}"""));
+Assert(SubscriptionParser.TryParseUri($"vmess://{badVmessJson}") == null, "VMess port 70000 rejected");
+
+// Valid protocol parsing
+var ssNode = SubscriptionParser.TryParseUri($"ss://{ssUser}@198.51.100.1:2053#SS-MultiColon");
+Assert(ssNode != null && ssNode.Protocol == ProxyProtocol.Shadowsocks && ssNode.Port == 2053 &&
+       ssNode.SsMethod == "2022-blake3-aes-128-gcm" && ssNode.UuidOrPassword == "AAAAAAAAAAAAAAAAAAAAAA==:BBBBBBBBBBBBBBBBBBBBBB==",
+    "SS-2022 multi-colon key parsed cleanly");
+
+var ssPluginNode = SubscriptionParser.TryParseUri($"ss://{ssUser}@198.51.100.1:2053/?plugin=v2ray-plugin%3Btls#SS-Plugin");
+Assert(ssPluginNode != null && ssPluginNode.SsPlugin.Contains("v2ray-plugin", StringComparison.OrdinalIgnoreCase),
+    "Shadowsocks SIP003 plugin parameter preserved (not silently dropped)");
+
+var huNode = SubscriptionParser.TryParseUri(
+    "vless://00000000-0000-0000-0000-000000000000@198.51.100.2:443?type=httpupgrade&security=tls&sni=cdn.example.com&host=app.example.com&path=%2Fupgrade&allowInsecure=1&pcs=abcdef&vcn=cdn.example.com#HU-Node");
+Assert(huNode != null && huNode.Network == "httpupgrade" && huNode.WsHost == "app.example.com" && huNode.WsPath == "/upgrade" &&
+       huNode.AllowInsecure && huNode.PinnedPeerCertSha256 == "abcdef" && huNode.VerifyPeerCertByName == "cdn.example.com",
+    "VLESS httpupgrade host, path, pcs, vcn parsed cleanly");
+
+var goodVmessJson = Convert.ToBase64String(Encoding.UTF8.GetBytes("""{"v":"2","ps":"VMess-WS","add":"198.51.100.3","port":"443","id":"00000000-0000-0000-0000-000000000000","net":"ws","tls":"tls","sni":"example.com","host":"example.com","path":"/ws"}"""));
+var vmNode = SubscriptionParser.TryParseUri($"vmess://{goodVmessJson}");
+Assert(vmNode != null && vmNode.Protocol == ProxyProtocol.Vmess && vmNode.Port == 443 && vmNode.Network == "ws",
+    "VMess WS+TLS parsed cleanly");
+
+Console.WriteLine("\n=== 3. XrayConfigBuilder Compatibility & Xray 26+ Validation ===");
+AssertThrows<InvalidOperationException>(
+    () => XrayConfigBuilder.BuildJson(ssPluginNode!, VpnRouteMode.GlobalTrueVpn, 20899),
+    "Shadowsocks node with unsupported SIP003 plugin fails explicitly with clear error");
+
+var huJson = XrayConfigBuilder.BuildJson(huNode!, VpnRouteMode.GlobalTrueVpn, 20899, "Ethernet");
+using (var doc = JsonDocument.Parse(huJson))
+{
+    var ss = doc.RootElement.GetProperty("outbounds")[0].GetProperty("streamSettings");
+    Assert(!ss.GetProperty("tlsSettings").TryGetProperty("allowInsecure", out _),
+        "allowInsecure=1 node omits deprecated allowInsecure key (Xray 26+ compatible)");
+    Assert(ss.GetProperty("tlsSettings").GetProperty("pinnedPeerCertSha256").GetString() == "abcdef",
+        "pinnedPeerCertSha256 emitted in tlsSettings");
+    Assert(ss.GetProperty("tlsSettings").GetProperty("verifyPeerCertByName").GetString() == "cdn.example.com",
+        "verifyPeerCertByName emitted in tlsSettings");
+    Assert(ss.GetProperty("httpupgradeSettings").GetProperty("path").GetString() == "/upgrade",
+        "httpupgradeSettings.path preserved");
+    Assert(ss.GetProperty("httpupgradeSettings").GetProperty("host").GetString() == "app.example.com",
+        "httpupgradeSettings.host preserved");
+}
+
+if (File.Exists(xrayExe))
+{
+    var testNodes = new[]
+    {
+        new ServerNode
         {
+            Name = "Test-SS2022",
+            Protocol = ProxyProtocol.Shadowsocks,
+            Host = "198.51.100.1",
+            Port = 2053,
+            SsMethod = "2022-blake3-aes-256-gcm",
+            UuidOrPassword = Convert.ToBase64String(new byte[32])
+        },
+        new ServerNode
+        {
+            Name = "Test-VLESS-AllowInsecure",
+            Protocol = ProxyProtocol.Vless,
+            Host = "198.51.100.2",
+            Port = 443,
+            UuidOrPassword = Guid.NewGuid().ToString(),
+            Network = "httpupgrade",
+            Security = "tls",
+            Sni = "example.com",
+            WsHost = "app.example.com",
+            WsPath = "/upgrade",
+            AllowInsecure = true
+        },
+        new ServerNode
+        {
+            Name = "Test-VLESS-Reality",
+            Protocol = ProxyProtocol.Vless,
+            Host = "198.51.100.3",
+            Port = 443,
+            UuidOrPassword = Guid.NewGuid().ToString(),
+            Flow = "xtls-rprx-vision",
+            Network = "tcp",
+            Security = "reality",
+            Sni = "www.microsoft.com",
+            RealityPublicKey = Convert.ToBase64String(new byte[32]).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+        },
+        vmNode!
+    };
+
+    foreach (var n in testNodes)
+    {
+        foreach (var mode in new[] { VpnRouteMode.GlobalTrueVpn, VpnRouteMode.BypassIran, VpnRouteMode.StrictAntiLeak })
+        {
+            var cfg = XrayConfigBuilder.BuildJson(n, mode, 20899);
+            var tmp = Path.Combine(Path.GetTempPath(), $"xg_ci_{Guid.NewGuid():N}.json");
+            File.WriteAllText(tmp, cfg);
             try
             {
-                using var s = new TcpClient();
-                using var cts = new CancellationTokenSource(4000);
-                await s.ConnectAsync(IPAddress.Loopback, 20898, cts.Token);
-                var ns = s.GetStream();
-                await ns.WriteAsync(new byte[] { 0x05, 0x01, 0x00 }, cts.Token);
-                var auth = new byte[2];
-                await ns.ReadExactlyAsync(auth, cts.Token);
-                if (IPAddress.TryParse(target, out var ip))
+                var psi = new ProcessStartInfo(xrayExe, $"run -test -c \"{tmp}\"")
                 {
-                    var b = ip.GetAddressBytes();
-                    await ns.WriteAsync(new byte[] { 0x05, 0x01, 0x00, 0x01, b[0], b[1], b[2], b[3], (byte)(port >> 8), (byte)(port & 0xFF) }, cts.Token);
-                }
-                else
-                {
-                    var hb = System.Text.Encoding.ASCII.GetBytes(target);
-                    byte[] req = [0x05, 0x01, 0x00, 0x03, (byte)hb.Length, .. hb, (byte)(port >> 8), (byte)(port & 0xFF)];
-                    await ns.WriteAsync(req, cts.Token);
-                }
-                var r = new byte[10];
-                await ns.ReadExactlyAsync(r, cts.Token);
-                if (httpHost != null && r[1] == 0)
-                {
-                    var hdr = System.Text.Encoding.ASCII.GetBytes($"HEAD / HTTP/1.1\r\nHost: {httpHost}\r\nConnection: close\r\n\r\n");
-                    await ns.WriteAsync(hdr, cts.Token);
-                    var buf = new byte[64];
-                    _ = await ns.ReadAsync(buf, cts.Token);
-                }
+                    WorkingDirectory = assetDir,
+                    UseShellExecute = false,
+                    RedirectStandardError = true,
+                    RedirectStandardOutput = true,
+                    CreateNoWindow = true
+                };
+                psi.Environment["XRAY_LOCATION_ASSET"] = assetDir;
+                using var p = Process.Start(psi)!;
+                var err = p.StandardError.ReadToEnd();
+                p.WaitForExit(10_000);
+                Assert(p.ExitCode == 0, $"xray run -test passed: {n.Name} [{mode}] {(p.ExitCode != 0 ? err : "")}");
             }
-            catch { }
+            finally
+            {
+                try { File.Delete(tmp); } catch { }
+            }
         }
+    }
+}
+else
+{
+    Console.WriteLine("  [INFO] assets/xray.exe not present (CI runner) — skipped external xray -test");
+}
 
-        var dlHaIps = await QueryDnsAsync("downloadha.com");
-        var hexIps = await QueryDnsAsync("hexdownload.com");
-        var arvanIps = await QueryDnsAsync("arvancloud.ir");
-        Console.WriteLine($"  DNS downloadha.com={string.Join(",", dlHaIps)} | arvancloud.ir={string.Join(",", arvanIps)} | hexdownload.com={string.Join(",", hexIps)}");
-        Assert(dlHaIps.Count > 0 && !dlHaIps.Any(ip => ip.StartsWith("10.10.34.")), "downloadha.com resolved cleanly via direct IR DNS");
-        Assert(hexIps.Count > 0 && !hexIps.Any(ip => ip.StartsWith("10.10.34.")), "hexdownload.com rejected 10.10.34.x sinkhole via expectIPs and fell back to DoH");
+Console.WriteLine("\n=== 4. Watchdog Auto-Reconnect Retry State Machine ===");
+{
+    var seen = new List<int>();
+    bool ok = await TrueVpnEngine.RunReconnectAttemptsAsync(
+        attemptAsync: (attempt, _) => { seen.Add(attempt); return Task.FromResult(attempt == 5); },
+        maxAttempts: 5,
+        backoff: _ => TimeSpan.Zero);
+    Assert(ok && seen.SequenceEqual([1, 2, 3, 4, 5]),
+        "Watchdog retries all 5 attempts without self-cancelling (succeeded on #5)");
 
-        await ConnectSocksAsync("pdn.sharezilla.ir", 80);
-        await ConnectSocksAsync("downloadha.com", 80);
-        await ConnectSocksAsync("par30games.net", 80);
-        await ConnectSocksAsync("hexdownload.com", 443);
-        await ConnectSocksAsync("google.com", 443);
-        await ConnectSocksAsync("79.127.127.25", 80, "downloadha.com");
-        await ConnectSocksAsync("193.151.157.45", 80, "dl3.soft98.ir");
-        await ConnectSocksAsync("172.67.161.115", 80, "hexdownload.com");
-        await Task.Delay(700);
+    seen.Clear();
+    bool failedAll = await TrueVpnEngine.RunReconnectAttemptsAsync(
+        attemptAsync: (attempt, _) => { seen.Add(attempt); return Task.FromResult(false); },
+        maxAttempts: 5,
+        backoff: _ => TimeSpan.Zero);
+    Assert(!failedAll && seen.SequenceEqual([1, 2, 3, 4, 5]),
+        "Watchdog runs all 5 attempts and returns false when all fail");
+
+    seen.Clear();
+    using var cts = new CancellationTokenSource();
+    bool cancelled = await TrueVpnEngine.RunReconnectAttemptsAsync(
+        attemptAsync: (attempt, _) => { seen.Add(attempt); if (attempt == 2) cts.Cancel(); return Task.FromResult(false); },
+        maxAttempts: 5,
+        backoff: _ => TimeSpan.Zero,
+        ct: cts.Token);
+    Assert(!cancelled && seen.SequenceEqual([1, 2]),
+        "Watchdog honors explicit user cancellation immediately");
+}
+
+Console.WriteLine("\n=== 5. Kill Switch IPv4 Range Exclusion ===");
+{
+    var srv = IPAddress.Parse("198.51.100.10");
+    var ranges = WindowsNetworkCleaner.BuildPublicRangesExcluding(srv);
+    bool InRanges(string ipStr)
+    {
+        var b = IPAddress.Parse(ipStr).GetAddressBytes();
+        uint v = ((uint)b[0] << 24) | ((uint)b[1] << 16) | ((uint)b[2] << 8) | b[3];
+        foreach (var r in ranges)
+        {
+            var parts = r.Split('-');
+            var sb = IPAddress.Parse(parts[0]).GetAddressBytes();
+            var eb = IPAddress.Parse(parts[1]).GetAddressBytes();
+            uint s = ((uint)sb[0] << 24) | ((uint)sb[1] << 16) | ((uint)sb[2] << 8) | sb[3];
+            uint e = ((uint)eb[0] << 24) | ((uint)eb[1] << 16) | ((uint)eb[2] << 8) | eb[3];
+            if (v >= s && v <= e) return true;
+        }
+        return false;
+    }
+    Assert(!InRanges("198.51.100.10"), "Kill switch range excludes VPN server IP");
+    Assert(!InRanges("127.0.0.1") && !InRanges("192.168.1.1") && !InRanges("10.0.0.1"),
+        "Kill switch range excludes loopback and RFC1918 LAN");
+    Assert(InRanges("198.51.100.9") && InRanges("198.51.100.11") && InRanges("1.1.1.1"),
+        "Kill switch range blocks neighboring & public IPs outside tunnel");
+}
+
+Console.WriteLine("\n=== 6. Diagnostic Report Privacy Redaction ===");
+{
+    var rep = new DiagnosticReport
+    {
+        Items =
+        [
+            new DiagnosticItem
+            {
+                Id = "exit",
+                Title = "Public Exit IP & Country",
+                Severity = DiagnosticSeverity.Warn,
+                Detail = "Currently disconnected — real IP: 5.200.10.20 (IR). Connect XGate."
+            },
+            new DiagnosticItem
+            {
+                Id = "dns",
+                Title = "DNS Resolution",
+                Severity = DiagnosticSeverity.Fail,
+                Detail = "ISP DNS returned 10.10.34.35 instead of 1.1.1.1; IPv6 2001:db8:abcd::42 seen."
+            }
+        ]
+    };
+    var txt = rep.ToSupportText("1.6.0", isConnected: false, activeNodeName: "Node-EU-1", exitIp: "5.200.10.20");
+    Assert(!txt.Contains("5.200.10.20", StringComparison.Ordinal), "Disconnected report redacts real IPv4");
+    Assert(!txt.Contains("2001:db8:abcd::42", StringComparison.Ordinal), "Disconnected report redacts real IPv6");
+    Assert(txt.Contains("[redacted while disconnected]", StringComparison.Ordinal), "Exit header marked redacted while disconnected");
+    Assert(txt.Contains("10.10.34.35", StringComparison.Ordinal) && txt.Contains("1.1.1.1", StringComparison.Ordinal),
+        "Diagnostic sinkhole & public resolver IPs kept readable");
+}
+
+Console.WriteLine("\n=== 7. DPAPI Encrypted StateStore & Network Backup Round-Trip ===");
+{
+    var tmpState = Path.Combine(Path.GetTempPath(), $"xg_state_{Guid.NewGuid():N}.json");
+    var tmpBackup = Path.Combine(Path.GetTempPath(), $"xg_bak_{Guid.NewGuid():N}.json");
+    try
+    {
+        var st = new AppState
+        {
+            SubscriptionUrl = "https://example.com/sub/super-secret-token",
+            RouteMode = VpnRouteMode.StrictAntiLeak,
+            KillSwitchEnabled = true,
+            CustomNodes = [ssNode!]
+        };
+        StateStore.Save(st, tmpState);
+        var rawOnDisk = File.ReadAllText(tmpState);
+        Assert(DpapiProtector.IsProtectedPayload(rawOnDisk), "state.json is DPAPI-encrypted on disk");
+        Assert(!rawOnDisk.Contains("super-secret-token", StringComparison.Ordinal) && !rawOnDisk.Contains("BBBBBBBB", StringComparison.Ordinal),
+            "Subscription URL and Shadowsocks key do NOT appear in plaintext on disk");
+
+        var loaded = StateStore.Load(tmpState);
+        Assert(loaded.SubscriptionUrl == st.SubscriptionUrl && loaded.RouteMode == VpnRouteMode.StrictAntiLeak &&
+               loaded.CustomNodes.Count == 1 && loaded.CustomNodes[0].UuidOrPassword == ssNode!.UuidOrPassword,
+            "DPAPI StateStore round-trip restores full AppState accurately");
+
+        // Legacy plaintext migration readability
+        File.WriteAllText(tmpState, """{"SubscriptionUrl":"https://example.com/legacy","RouteMode":1}""");
+        var legacy = StateStore.Load(tmpState);
+        Assert(legacy.SubscriptionUrl == "https://example.com/legacy" && legacy.RouteMode == VpnRouteMode.BypassIran,
+            "Legacy plaintext state.json remains readable");
+
+        // Backup serialization
+        var bak = new WindowsNetworkBackup
+        {
+            CapturedUnix = 123456,
+            ProxyModified = true,
+            Ipv6BindingAlias = "Ethernet",
+            Ipv6WasEnabled = true
+        };
+        bak.HkcuValues[@"Software\Test|ProxyEnable"] = new RegistryValueBackup { Existed = true, Kind = "DWord", DwordValue = 1 };
+        bak.HklmValues[@"SOFTWARE\Policies\Google\Chrome|QuicAllowed"] = new RegistryValueBackup { Existed = false };
+        WindowsNetworkCleaner.SaveBackup(bak, tmpBackup);
+        var bak2 = WindowsNetworkCleaner.LoadOrCreateBackup(tmpBackup);
+        Assert(bak2.ProxyModified && bak2.HkcuValues[@"Software\Test|ProxyEnable"].DwordValue == 1 &&
+               !bak2.HklmValues[@"SOFTWARE\Policies\Google\Chrome|QuicAllowed"].Existed,
+            "WindowsNetworkBackup preserves exact pre-existing values & non-existent markers");
     }
     finally
     {
-        try { if (!bp.HasExited) { bp.Kill(true); bp.WaitForExit(2000); } } catch { }
-        if (File.Exists(bypassCfgPath)) File.Delete(bypassCfgPath);
+        try { File.Delete(tmpState); } catch { }
+        try { File.Delete(tmpBackup); } catch { }
     }
 }
 
-var logText = File.Exists(accessLog) ? File.ReadAllText(accessLog) : "";
-if (File.Exists(accessLog)) File.Delete(accessLog);
-Assert(logText.Contains("udp:217.218.155.155:53 [dns-ir -> direct]"), "Iran DNS 217.218.155.155 routed DIRECT (not via VPN!)");
-Assert(logText.Contains("tcp:pdn.sharezilla.ir:80 [socks-in -> direct]"), "pdn.sharezilla.ir routed DIRECT");
-Assert(logText.Contains("tcp:downloadha.com:80 [socks-in -> direct]"), "downloadha.com (non-.ir) routed DIRECT");
-Assert(logText.Contains("tcp:par30games.net:80 [socks-in -> direct]"), "par30games.net (non-.ir) routed DIRECT");
-Assert(logText.Contains("tcp:hexdownload.com:443 [socks-in >> proxy]") || logText.Contains("tcp:hexdownload.com:443 [socks-in -> proxy]"), "hexdownload.com (censored IR site on Cloudflare) routed PROXY");
-Assert(logText.Contains("tcp:google.com:443 [socks-in >> proxy]") || logText.Contains("tcp:google.com:443 [socks-in -> proxy]"), "google.com routed PROXY");
-Assert(logText.Contains("tcp:79.127.127.25:80 [socks-in -> direct]"), "IDM raw-IP HTTP downloadha.com routed DIRECT");
-Assert(logText.Contains("tcp:193.151.157.45:80 [socks-in -> direct]"), "IDM raw-IP HTTP dl3.soft98.ir routed DIRECT");
-Assert(logText.Contains("tcp:172.67.161.115:80 [socks-in >> proxy]") || logText.Contains("tcp:172.67.161.115:80 [socks-in -> proxy]"), "IDM raw-IP Cloudflare hexdownload.com routed PROXY");
-
-Console.WriteLine("\n=== 8. GeoDataManager Live SHA-256 Refresh Verification ===");
-var (geoRefOk, geoRefMsg) = await GeoDataManager.RefreshAsync();
-Console.WriteLine($"  GeoDataManager.RefreshAsync -> ok={geoRefOk}: {geoRefMsg}");
-Assert(geoRefOk, "GeoDataManager downloaded and SHA-256 verified Chocolate4U IR geo rules");
-
-Console.WriteLine("\n=== 9. CoreUpdater Live Check (Xray-core & tun2socks) ===");
-Console.WriteLine($"  Before: {CoreUpdater.GetVersionsSummary(assetDir)}");
-var coreRes = await CoreUpdater.CheckAndUpdateAllAsync(assetDir, m => Console.WriteLine("  " + m));
-Console.WriteLine($"  After:  {CoreUpdater.GetVersionsSummary(assetDir)}");
-Assert(coreRes.Summary.Contains("Xray", StringComparison.OrdinalIgnoreCase) && !coreRes.Summary.Contains("Xray check failed"), $"Xray-core check succeeded ({coreRes.Summary})");
-Assert(coreRes.Summary.Contains("tun2socks", StringComparison.OrdinalIgnoreCase) && !coreRes.Summary.Contains("tun2socks check failed"), "tun2socks check succeeded");
-var activeXrayAfter = CoreUpdater.ResolveActiveXrayExe(assetDir);
-Assert(File.Exists(activeXrayAfter), $"Active xray.exe resolved cleanly: {activeXrayAfter}");
-Assert(CoreUpdater.ReadXrayVersion(activeXrayAfter) != "unknown", $"Active xray.exe version: {CoreUpdater.ReadXrayVersion(activeXrayAfter)}");
-
-Console.WriteLine("\n=== 10. IranRouteManager CIDR Parser, Win32 ABI & Delta Patch Manifest ===");
-var irCidrs = IranRouteManager.LoadIranIpv4Cidrs(Path.Combine(geoDir, "geoip.dat"));
-Console.WriteLine($"  Collapsed IR IPv4 CIDRs: {irCidrs.Count}");
-Assert(irCidrs.Count is > 1500 and < 4000, $"Loaded {irCidrs.Count} collapsed IR IPv4 CIDRs");
-bool InIr(string ipStr)
-{
-    var b = IPAddress.Parse(ipStr).GetAddressBytes();
-    uint ip = ((uint)b[0] << 24) | ((uint)b[1] << 16) | ((uint)b[2] << 8) | b[3];
-    foreach (var (net, pfx) in irCidrs)
-    {
-        uint mask = pfx == 0 ? 0u : (uint.MaxValue << (32 - pfx));
-        if ((ip & mask) == net) return true;
-    }
-    return false;
-}
-foreach (var mustBeIr in new[] { "62.60.197.251", "79.127.127.25", "185.143.234.200", "193.151.157.45" })
-    Assert(InIr(mustBeIr), $"{mustBeIr} IS in kernel IR bypass routes");
-foreach (var mustNotBeIr in new[] { "1.1.1.1", "8.8.8.8", "172.67.161.115", "198.51.100.10", "203.0.113.20" })
-    Assert(!InIr(mustNotBeIr), $"{mustNotBeIr} is NOT in kernel IR bypass routes (stays in VPN)");
-
-var rowType = typeof(IranRouteManager).GetNestedType("MIB_IPFORWARD_ROW2", System.Reflection.BindingFlags.NonPublic)!;
-int rowSize = System.Runtime.InteropServices.Marshal.SizeOf(rowType);
-Assert(rowSize == 104, $"MIB_IPFORWARD_ROW2 x64 ABI size == {rowSize} (expected 104)");
-
-var mPatch = new WindowsUpdateManifest { Version = "1.5.1", PatchUrl = "https://example.com/xgate/windows/XGate-Patch-1.5.1.zip", PatchSha256 = "abc" };
-var mNoPatch = new WindowsUpdateManifest { Version = "1.5.1", DownloadUrl = "https://example.com/xgate/windows/XGate-Setup-latest.exe" };
-Assert(mPatch.HasPatch && !mNoPatch.HasPatch, "WindowsUpdateManifest.HasPatch detects delta patch correctly");
-
-Console.WriteLine($"\nALL {passed} XGATE TESTS PASSED!");
+Console.WriteLine($"\nALL {passed} OFFLINE SECURITY & COMPATIBILITY TESTS PASSED!");

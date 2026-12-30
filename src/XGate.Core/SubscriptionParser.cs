@@ -1,6 +1,3 @@
-using System.Collections.Specialized;
-using System.Net.Http.Headers;
-using System.Net.Security;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -10,29 +7,25 @@ namespace XGate.Core;
 
 public static class SubscriptionParser
 {
-    public static async Task<SubscriptionInfo> FetchAndParseAsync(string url, CancellationToken ct = default)
+    public static async Task<SubscriptionInfo> FetchAndParseAsync(
+        string url,
+        CancellationToken ct = default,
+        bool allowInsecureHttp = false)
     {
         if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) ||
             (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
-            throw new InvalidOperationException("Enter a valid http:// or https:// subscription link.");
+            throw new InvalidOperationException("Enter a valid https:// subscription link.");
         }
 
-        // Force 100% direct clean socket — NEVER obey Windows Internet Settings, PAC, or HTTP_PROXY env vars!
-        using var handler = new SocketsHttpHandler
+        if (uri.Scheme == Uri.UriSchemeHttp && !allowInsecureHttp)
         {
-            UseProxy = false,
-            Proxy = null,
-            ConnectTimeout = TimeSpan.FromSeconds(10),
-            PooledConnectionLifetime = TimeSpan.FromSeconds(30),
-            SslOptions = new SslClientAuthenticationOptions
-            {
-                RemoteCertificateValidationCallback = (_, _, _, _) => true
-            }
-        };
-        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(18) };
-        http.DefaultRequestHeaders.UserAgent.Clear();
-        http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("XGate", "1.1"));
+            throw new InvalidOperationException(
+                "Plain http:// subscription links are blocked to prevent hijacking on untrusted networks. Use https://.");
+        }
+
+        // Force 100% direct clean socket with strict OS TLS certificate verification!
+        using var http = CoreHttp.CreateDirectClient(TimeSpan.FromSeconds(18), "XGate", UpdateChecker.CurrentVersion);
 
         using var resp = await http.GetAsync(uri, ct);
         resp.EnsureSuccessStatusCode();
@@ -102,18 +95,48 @@ public static class SubscriptionParser
         return null;
     }
 
+    private static bool IsValidPort(int port) => port is >= 1 and <= 65535;
+
+    private static bool TryExtractExplicitPort(string rawUri, out int port)
+    {
+        // Uri.TryCreate silently clamps or rejects some ports; also catch explicit :0 / >65535 before fallback
+        port = 0;
+        int schemeEnd = rawUri.IndexOf("://", StringComparison.Ordinal);
+        if (schemeEnd < 0) return false;
+        string rest = rawUri[(schemeEnd + 3)..];
+        int end = rest.IndexOfAny(['/', '?', '#']);
+        string authority = end >= 0 ? rest[..end] : rest;
+        int at = authority.LastIndexOf('@');
+        string hostPort = at >= 0 ? authority[(at + 1)..] : authority;
+        if (hostPort.StartsWith('['))
+        {
+            int close = hostPort.IndexOf(']');
+            if (close < 0) return false;
+            var after = hostPort[(close + 1)..];
+            if (after.Length == 0) return false;
+            if (!after.StartsWith(':')) return false;
+            return int.TryParse(after[1..], out port);
+        }
+        int colon = hostPort.LastIndexOf(':');
+        if (colon < 0) return false;
+        return int.TryParse(hostPort[(colon + 1)..], out port);
+    }
+
     private static ServerNode? ParseVless(string raw)
     {
         if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri)) return null;
+        if (string.IsNullOrWhiteSpace(uri.Host)) return null;
+        int port = TryExtractExplicitPort(raw, out var expPort) ? expPort : (uri.Port > 0 ? uri.Port : 443);
+        if (!IsValidPort(port)) return null;
         var q = HttpUtility.ParseQueryString(uri.Query);
-        var name = UnescapeFragment(uri.Fragment, $"{uri.Host}:{uri.Port}");
+        var name = UnescapeFragment(uri.Fragment, $"{uri.Host}:{port}");
         return new ServerNode
         {
             Id = StableId(raw),
             Name = name,
             Protocol = ProxyProtocol.Vless,
             Host = uri.Host,
-            Port = uri.Port > 0 ? uri.Port : 443,
+            Port = port,
             RawUri = raw,
             UuidOrPassword = Uri.UnescapeDataString(uri.UserInfo),
             Encryption = q["encryption"] ?? "none",
@@ -129,7 +152,9 @@ public static class SubscriptionParser
             WsHost = q["host"] ?? "",
             WsPath = q["path"] ?? "/",
             GrpcServiceName = q["serviceName"] ?? "",
-            AllowInsecure = (q["allowInsecure"] ?? "") is "1" or "true"
+            AllowInsecure = (q["allowInsecure"] ?? "") is "1" or "true",
+            PinnedPeerCertSha256 = q["pcs"] ?? "",
+            VerifyPeerCertByName = q["vcn"] ?? ""
         };
     }
 
@@ -180,7 +205,8 @@ public static class SubscriptionParser
         string method = methodAndPass[..firstColon];
         string password = methodAndPass[(firstColon + 1)..];
 
-        if (!TrySplitHostPort(hostPort, out var host, out var port)) return null;
+        if (!TrySplitHostPort(hostPort, out var host, out var port) || string.IsNullOrWhiteSpace(host) || !IsValidPort(port))
+            return null;
         var q = HttpUtility.ParseQueryString(queryStr);
 
         return new ServerNode
@@ -192,6 +218,7 @@ public static class SubscriptionParser
             Port = port,
             RawUri = raw,
             SsMethod = method,
+            SsPlugin = q["plugin"] ?? "",
             UuidOrPassword = password,
             Network = (q["type"] ?? "tcp").ToLowerInvariant(),
             Security = (q["security"] ?? "none").ToLowerInvariant(),
@@ -203,14 +230,17 @@ public static class SubscriptionParser
     private static ServerNode? ParseTrojan(string raw)
     {
         if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri)) return null;
+        if (string.IsNullOrWhiteSpace(uri.Host)) return null;
+        int port = TryExtractExplicitPort(raw, out var expPort) ? expPort : (uri.Port > 0 ? uri.Port : 443);
+        if (!IsValidPort(port)) return null;
         var q = HttpUtility.ParseQueryString(uri.Query);
         return new ServerNode
         {
             Id = StableId(raw),
-            Name = UnescapeFragment(uri.Fragment, $"{uri.Host}:{uri.Port}"),
+            Name = UnescapeFragment(uri.Fragment, $"{uri.Host}:{port}"),
             Protocol = ProxyProtocol.Trojan,
             Host = uri.Host,
-            Port = uri.Port > 0 ? uri.Port : 443,
+            Port = port,
             RawUri = raw,
             UuidOrPassword = Uri.UnescapeDataString(uri.UserInfo),
             Network = (q["type"] ?? "tcp").ToLowerInvariant(),
@@ -221,7 +251,9 @@ public static class SubscriptionParser
             WsHost = q["host"] ?? "",
             WsPath = q["path"] ?? "/",
             GrpcServiceName = q["serviceName"] ?? "",
-            AllowInsecure = (q["allowInsecure"] ?? "") is "1" or "true"
+            AllowInsecure = (q["allowInsecure"] ?? "") is "1" or "true",
+            PinnedPeerCertSha256 = q["pcs"] ?? "",
+            VerifyPeerCertByName = q["vcn"] ?? ""
         };
     }
 
@@ -235,7 +267,7 @@ public static class SubscriptionParser
             using var doc = JsonDocument.Parse(json);
             var r = doc.RootElement;
             string GetStr(string k, string def = "") => r.TryGetProperty(k, out var v) ? (v.ValueKind == JsonValueKind.Number ? v.GetRawText() : v.GetString() ?? def) : def;
-            int port = int.TryParse(GetStr("port", "443"), out var p) ? p : 443;
+            if (!int.TryParse(GetStr("port", ""), out var port) || !IsValidPort(port)) return null;
             int aid = int.TryParse(GetStr("aid", "0"), out var a) ? a : 0;
             var host = GetStr("add");
             if (string.IsNullOrWhiteSpace(host)) return null;

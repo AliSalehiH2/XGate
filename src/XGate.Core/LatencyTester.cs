@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Net;
-using System.Net.Security;
 using System.Net.Sockets;
 
 namespace XGate.Core;
@@ -81,18 +80,11 @@ public static class LatencyTester
             }
             if (!listening) return null;
 
-            // Measure real end-to-end HTTP 204 request exclusively via this ephemeral SOCKS5 port
-            using var handler = new SocketsHttpHandler
-            {
-                UseProxy = true,
-                Proxy = new WebProxy($"socks5://127.0.0.1:{localPort}"),
-                ConnectTimeout = TimeSpan.FromMilliseconds(timeoutMs),
-                SslOptions = new SslClientAuthenticationOptions
-                {
-                    RemoteCertificateValidationCallback = (_, _, _, _) => true
-                }
-            };
-            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(timeoutMs) };
+            // Measure real end-to-end HTTP 204 request exclusively via this ephemeral SOCKS5 port with strict TLS
+            using var http = CoreHttp.CreateDirectClient(
+                TimeSpan.FromMilliseconds(timeoutMs),
+                connectTimeout: TimeSpan.FromMilliseconds(timeoutMs),
+                proxy: new WebProxy($"socks5://127.0.0.1:{localPort}"));
 
             var sw = Stopwatch.StartNew();
             using var resp = await http.GetAsync("https://www.gstatic.com/generate_204");

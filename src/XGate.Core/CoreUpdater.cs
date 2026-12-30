@@ -1,8 +1,9 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net.Http.Headers;
-using System.Net.Security;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -12,8 +13,10 @@ public sealed class CoreMeta
 {
     public string XrayVersion { get; set; } = "";
     public string XraySha256 { get; set; } = "";
+    public string XrayExeSha256 { get; set; } = "";
     public string Tun2SocksVersion { get; set; } = "";
     public string Tun2SocksSha256 { get; set; } = "";
+    public string Tun2SocksExeSha256 { get; set; } = "";
     public long LastCheckUnix { get; set; }
     public long LastUpdatedUnix { get; set; }
 }
@@ -21,9 +24,10 @@ public sealed class CoreMeta
 public sealed record CoreUpdateResult(bool AnyUpdated, bool XrayUpdated, bool TunUpdated, string Summary);
 
 /// <summary>
-/// Safely updates Xray-core (xray.exe) and tun2socks (tun2socks.exe) into %LOCALAPPDATA%\XGate\core\
-/// without modifying Program Files or overwriting Chocolate4U Iran geo databases.
-/// Every download is SHA-256 verified and smoke-tested before promotion (with .pending swap if currently running).
+/// Safely updates Xray-core (xray.exe) and tun2socks (tun2socks.exe) into an Admin-only ACL-locked
+/// directory (%ProgramData%\XGate\core\) so non-elevated local processes can NEVER tamper with binaries
+/// executed as Administrator. Every download uses strict TLS, SHA-256 verification, exe hash pinning,
+/// and smoke-testing before promotion.
 /// </summary>
 public static class CoreUpdater
 {
@@ -36,33 +40,124 @@ public static class CoreUpdater
 
     private static readonly SemaphoreSlim UpdateLock = new(1, 1);
 
-    public static string LocalCoreDir
-    {
-        get
-        {
-            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XGate", "core");
-            Directory.CreateDirectory(dir);
-            return dir;
-        }
-    }
+    public static string LocalCoreDir =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "XGate", "core");
 
     private static string MetaPath => Path.Combine(LocalCoreDir, "meta.json");
 
     /// <summary>
-    /// Applies any staged .pending binary if unlocked, then returns the newest valid xray.exe path.
+    /// Creates (if needed) and hardens a directory so ONLY Administrators and SYSTEM have write/modify rights.
+    /// Builtin Users get ReadAndExecute only (needed for read-only inspection). Requires Admin privileges.
+    /// </summary>
+    public static string EnsureAdminOnlyDirectory(string dir)
+    {
+        if (!WindowsNetworkCleaner.IsAdministrator())
+            throw new UnauthorizedAccessException("Administrator privileges are required to manage protected XGate core directories.");
+
+        var parent = Path.GetDirectoryName(dir);
+        if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent))
+            Directory.CreateDirectory(parent);
+
+        var di = Directory.CreateDirectory(dir);
+        var sec = new DirectorySecurity();
+        sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+
+        var adminSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        var usersSid = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+
+        const InheritanceFlags inh = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+        sec.AddAccessRule(new FileSystemAccessRule(adminSid, FileSystemRights.FullControl, inh, PropagationFlags.None, AccessControlType.Allow));
+        sec.AddAccessRule(new FileSystemAccessRule(systemSid, FileSystemRights.FullControl, inh, PropagationFlags.None, AccessControlType.Allow));
+        sec.AddAccessRule(new FileSystemAccessRule(usersSid, FileSystemRights.ReadAndExecute, inh, PropagationFlags.None, AccessControlType.Allow));
+
+        di.SetAccessControl(sec);
+        return dir;
+    }
+
+    /// <summary>
+    /// Verifies that the directory exists and grants NO Write/Modify/FullControl permissions to any
+    /// non-administrative principal (Users, Authenticated Users, Everyone, etc.).
+    /// </summary>
+    public static bool IsDirectoryAdminLocked(string dir)
+    {
+        try
+        {
+            if (!Directory.Exists(dir)) return false;
+            var di = new DirectoryInfo(dir);
+            var sec = di.GetAccessControl(AccessControlSections.Access);
+            if (!sec.AreAccessRulesProtected) return false;
+
+            var adminSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            var trustedInstallerSid = new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
+
+            const FileSystemRights dangerousWrite =
+                FileSystemRights.Write |
+                FileSystemRights.WriteData |
+                FileSystemRights.AppendData |
+                FileSystemRights.CreateFiles |
+                FileSystemRights.CreateDirectories |
+                FileSystemRights.Delete |
+                FileSystemRights.DeleteSubdirectoriesAndFiles |
+                FileSystemRights.ChangePermissions |
+                FileSystemRights.TakeOwnership |
+                FileSystemRights.Modify;
+
+            foreach (FileSystemAccessRule rule in sec.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)))
+            {
+                if (rule.AccessControlType != AccessControlType.Allow) continue;
+                var sid = (SecurityIdentifier)rule.IdentityReference;
+                if (sid == adminSid || sid == systemSid || sid == trustedInstallerSid) continue;
+                if ((rule.FileSystemRights & dangerousWrite) != 0)
+                    return false;
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool VerifyFileSha256(string path, string expectedSha256)
+    {
+        if (string.IsNullOrWhiteSpace(expectedSha256) || expectedSha256.Length != 64) return false;
+        try
+        {
+            using var fs = File.OpenRead(path);
+            var actual = Convert.ToHexString(SHA256.HashData(fs)).ToLowerInvariant();
+            return string.Equals(actual, expectedSha256.Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Applies any staged .pending binary if unlocked (Admin + ACL-locked dir only), then returns
+    /// the newest verified xray.exe path (falling back to bundled Program Files binary if untrusted).
     /// </summary>
     public static string ResolveActiveXrayExe(string bundledAssetDir)
     {
         var bundled = Path.Combine(bundledAssetDir, "xray.exe");
         var local = Path.Combine(LocalCoreDir, "xray.exe");
         var pending = Path.Combine(LocalCoreDir, "xray.exe.pending");
-        TryPromotePending(pending, local);
+        if (!IsDirectoryAdminLocked(LocalCoreDir))
+            return bundled;
+
+        if (WindowsNetworkCleaner.IsAdministrator())
+            TryPromotePending(pending, local);
 
         try
         {
             if (File.Exists(local) && new FileInfo(local).Length >= MinXrayBytes)
             {
                 var meta = LoadMeta();
+                if (!VerifyFileSha256(local, meta.XrayExeSha256))
+                    return bundled;
+
                 var localVer = ParseSemVer(meta.XrayVersion) ?? ParseSemVer(ReadXrayVersion(local));
                 var bundledVer = ParseSemVer(ReadXrayVersion(bundled));
                 if (localVer != null && (bundledVer == null || localVer >= bundledVer))
@@ -75,20 +170,28 @@ public static class CoreUpdater
     }
 
     /// <summary>
-    /// Applies any staged .pending binary if unlocked, then returns the newest valid tun2socks.exe path.
+    /// Applies any staged .pending binary if unlocked (Admin + ACL-locked dir only), then returns
+    /// the newest verified tun2socks.exe path (falling back to bundled Program Files binary if untrusted).
     /// </summary>
     public static string ResolveActiveTun2SocksExe(string bundledAssetDir)
     {
         var bundled = Path.Combine(bundledAssetDir, "tun2socks.exe");
         var local = Path.Combine(LocalCoreDir, "tun2socks.exe");
         var pending = Path.Combine(LocalCoreDir, "tun2socks.exe.pending");
-        TryPromotePending(pending, local);
+        if (!IsDirectoryAdminLocked(LocalCoreDir))
+            return bundled;
+
+        if (WindowsNetworkCleaner.IsAdministrator())
+            TryPromotePending(pending, local);
 
         try
         {
             if (File.Exists(local) && new FileInfo(local).Length >= MinTunBytes)
             {
                 var meta = LoadMeta();
+                if (!VerifyFileSha256(local, meta.Tun2SocksExeSha256))
+                    return bundled;
+
                 var localVer = ParseSemVer(meta.Tun2SocksVersion) ?? ParseSemVer(ReadTun2SocksVersion(local));
                 var bundledVer = ParseSemVer(ReadTun2SocksVersion(bundled));
                 if (localVer != null && (bundledVer == null || localVer >= bundledVer))
@@ -128,9 +231,13 @@ public static class CoreUpdater
         Action<string>? log = null,
         CancellationToken ct = default)
     {
+        if (!WindowsNetworkCleaner.IsAdministrator())
+            return new CoreUpdateResult(false, false, false, "Administrator rights required to update protected core binaries.");
+
         if (!await UpdateLock.WaitAsync(0, ct))
             return new CoreUpdateResult(false, false, false, "Core update check already running.");
 
+        EnsureAdminOnlyDirectory(LocalCoreDir);
         var notes = new List<string>();
         bool xUpd = false;
         bool tUpd = false;
@@ -263,9 +370,11 @@ public static class CoreUpdater
                 throw new InvalidOperationException($"New Xray {tag} failed VLESS-Reality smoke-test (rc={rc2}): {outErr2.Trim()}");
 
             var newVer = ReadXrayVersion(exeTmp);
+            var exeSha = ComputeFileSha256(exeTmp);
             bool stagedPending = PromoteExecutable(exeTmp, Path.Combine(dir, "xray.exe"), Path.Combine(dir, "xray.exe.pending"));
             meta.XrayVersion = newVer;
             meta.XraySha256 = expectedSha;
+            meta.XrayExeSha256 = exeSha;
             return (true, stagedPending
                 ? $"Xray {newVer} downloaded & verified (applies on next reconnect)"
                 : $"Xray updated {currentVerStr} → {newVer} (SHA-256 + smoke-test OK)");
@@ -318,9 +427,11 @@ public static class CoreUpdater
             }
 
             var newVer = ReadTun2SocksVersion(exeTmp);
+            var exeSha = ComputeFileSha256(exeTmp);
             bool stagedPending = PromoteExecutable(exeTmp, Path.Combine(dir, "tun2socks.exe"), Path.Combine(dir, "tun2socks.exe.pending"));
             meta.Tun2SocksVersion = newVer;
             meta.Tun2SocksSha256 = expectedSha;
+            meta.Tun2SocksExeSha256 = exeSha;
             return (true, stagedPending
                 ? $"tun2socks {newVer} downloaded & verified (applies on next reconnect)"
                 : $"tun2socks updated {currentVerStr} → {newVer} (SHA-256 + flag-check OK)");
@@ -482,24 +593,14 @@ public static class CoreUpdater
         }
     }
 
-    private static HttpClient CreateDirectHttp(TimeSpan timeout)
+    private static string ComputeFileSha256(string path)
     {
-        var handler = new SocketsHttpHandler
-        {
-            UseProxy = false,
-            Proxy = null,
-            ConnectTimeout = TimeSpan.FromSeconds(12),
-            AllowAutoRedirect = true,
-            SslOptions = new SslClientAuthenticationOptions
-            {
-                RemoteCertificateValidationCallback = (_, _, _, _) => true
-            }
-        };
-        var http = new HttpClient(handler) { Timeout = timeout };
-        http.DefaultRequestHeaders.UserAgent.Clear();
-        http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("XGate-Windows", UpdateChecker.CurrentVersion));
-        return http;
+        using var fs = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(fs)).ToLowerInvariant();
     }
+
+    private static HttpClient CreateDirectHttp(TimeSpan timeout) =>
+        CoreHttp.CreateDirectClient(timeout, "XGate-Windows", UpdateChecker.CurrentVersion, allowAutoRedirect: true, connectTimeout: TimeSpan.FromSeconds(12));
 
     private static CoreMeta LoadMeta()
     {

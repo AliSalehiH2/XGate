@@ -264,6 +264,11 @@ public static class XrayConfigBuilder
             }
             case ProxyProtocol.Shadowsocks:
             {
+                if (!string.IsNullOrWhiteSpace(node.SsPlugin))
+                {
+                    throw new InvalidOperationException(
+                        $"Shadowsocks SIP003 plugin ('{node.SsPlugin}') is not supported by Xray-core's built-in Shadowsocks outbound.");
+                }
                 ob["protocol"] = "shadowsocks";
                 ob["settings"] = new JsonObject
                 {
@@ -344,12 +349,17 @@ public static class XrayConfigBuilder
         }
         else if (sec == "tls")
         {
+            // NOTE: Xray-core 26.x removed legacy "allowInsecure": true (exit 23).
+            // Enforce strict TLS by default, and support Xray 26+ pinnedPeerCertSha256 (pcs) / verifyPeerCertByName (vcn).
             var tls = new JsonObject
             {
                 ["serverName"] = string.IsNullOrWhiteSpace(node.Sni) ? node.Host : node.Sni,
-                ["fingerprint"] = string.IsNullOrWhiteSpace(node.Fingerprint) ? "chrome" : node.Fingerprint,
-                ["allowInsecure"] = node.AllowInsecure
+                ["fingerprint"] = string.IsNullOrWhiteSpace(node.Fingerprint) ? "chrome" : node.Fingerprint
             };
+            if (!string.IsNullOrWhiteSpace(node.PinnedPeerCertSha256))
+                tls["pinnedPeerCertSha256"] = node.PinnedPeerCertSha256;
+            if (!string.IsNullOrWhiteSpace(node.VerifyPeerCertByName))
+                tls["verifyPeerCertByName"] = node.VerifyPeerCertByName;
             if (!string.IsNullOrWhiteSpace(node.Alpn))
             {
                 var arr = new JsonArray();
@@ -357,9 +367,9 @@ public static class XrayConfigBuilder
                     arr.Add(a);
                 tls["alpn"] = arr;
             }
-            else if (net == "ws")
+            else if (net is "ws" or "httpupgrade")
             {
-                // Ensure nginx WebSocket upgrades never fail on h2 ALPN
+                // Ensure nginx/CDN WebSocket & HTTPUpgrade upgrades never fail on h2 ALPN
                 tls["alpn"] = new JsonArray { "http/1.1" };
             }
             ss["tlsSettings"] = tls;
@@ -371,6 +381,13 @@ public static class XrayConfigBuilder
             if (!string.IsNullOrWhiteSpace(node.WsHost))
                 ws["headers"] = new JsonObject { ["Host"] = node.WsHost };
             ss["wsSettings"] = ws;
+        }
+        else if (net == "httpupgrade")
+        {
+            var hu = new JsonObject { ["path"] = string.IsNullOrWhiteSpace(node.WsPath) ? "/" : node.WsPath };
+            if (!string.IsNullOrWhiteSpace(node.WsHost))
+                hu["host"] = node.WsHost;
+            ss["httpupgradeSettings"] = hu;
         }
         else if (net == "grpc")
         {

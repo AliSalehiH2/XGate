@@ -1,7 +1,14 @@
+#ifndef MyAppVersion
+  #define MyAppVersion "1.6.0"
+#endif
+#ifndef PubDir
+  #define PubDir "..\publish\app_v160"
+#endif
+
 [Setup]
 AppId={{9A6B2D3C-4E5F-4A8B-8C1D-3E9F0123B002}
 AppName=XGate
-AppVersion=1.5.3
+AppVersion={#MyAppVersion}
 AppPublisher=XGate
 DefaultDirName={autopf}\XGate
 DefaultGroupName=XGate
@@ -12,7 +19,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=..\assets\xgate.ico
 UninstallDisplayIcon={app}\XGate.exe
 OutputDir=..\dist
-OutputBaseFilename=XGate-Setup-1.5.3
+OutputBaseFilename=XGate-Setup-{#MyAppVersion}
 Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
@@ -24,7 +31,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-Source: "..\publish\app_v153\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#PubDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\XGate"; Filename: "{app}\XGate.exe"
@@ -44,12 +51,14 @@ Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""XGate T
 Filename: "taskkill.exe"; Parameters: "/F /IM XGate.exe"; Flags: runhidden waituntilterminated; RunOnceId: "KillApp"
 Filename: "taskkill.exe"; Parameters: "/F /IM tun2socks.exe"; Flags: runhidden waituntilterminated; RunOnceId: "KillTun"
 Filename: "taskkill.exe"; Parameters: "/F /IM xray.exe"; Flags: runhidden waituntilterminated; RunOnceId: "KillXray"
+Filename: "{app}\XGate.exe"; Parameters: "--cleanup-uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "RestoreNetBackup"
 Filename: "route.exe"; Parameters: "delete 0.0.0.0 mask 128.0.0.0 198.18.0.2"; Flags: runhidden waituntilterminated; RunOnceId: "DelRt1"
 Filename: "route.exe"; Parameters: "delete 128.0.0.0 mask 128.0.0.0 198.18.0.2"; Flags: runhidden waituntilterminated; RunOnceId: "DelRt2"
 Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""XGate App"""; Flags: runhidden waituntilterminated; RunOnceId: "DelFw1"
 Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""XGate Xray"""; Flags: runhidden waituntilterminated; RunOnceId: "DelFw2"
 Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""XGate Tun2Socks"""; Flags: runhidden waituntilterminated; RunOnceId: "DelFw3"
-Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""Get-NetFirewallRule -Name 'XGate-Strict-*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue"""; Flags: runhidden waituntilterminated; RunOnceId: "DelFwStrict"
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""XGate-IPv6-Block"""; Flags: runhidden waituntilterminated; RunOnceId: "DelFwV6"
+Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""Get-NetFirewallRule -Name 'XGate-Strict-*','XGate-KillSwitch-*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue"""; Flags: runhidden waituntilterminated; RunOnceId: "DelFwStrict"
 
 [Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;
