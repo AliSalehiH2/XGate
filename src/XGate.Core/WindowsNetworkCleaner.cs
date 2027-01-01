@@ -753,10 +753,21 @@ public static class WindowsNetworkCleaner
                 {
                     if (!(bool)rule.Enabled) continue;
                     string name = rule.Name as string ?? "";
-                    if (name.StartsWith("XGate-", StringComparison.OrdinalIgnoreCase) ||
-                        name.Equals("XGate IPv6 Leak Block", StringComparison.OrdinalIgnoreCase))
+                    if (name.StartsWith("XGate-", StringComparison.OrdinalIgnoreCase))
                     {
-                        ruleNames.Add(name.Equals("XGate IPv6 Leak Block", StringComparison.OrdinalIgnoreCase) ? Ipv6BlockFwRule : name);
+                        ruleNames.Add(name);
+                    }
+                    else if (name.Equals("XGate IPv6 Leak Block", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ruleNames.Add(Ipv6BlockFwRule);
+                    }
+                    else if (name.Equals("XGate Kill Switch Outbound Block", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ruleNames.Add($"{KillSwitchFwPrefix}Block-Out");
+                    }
+                    else if (name.StartsWith("XGate Strict ", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ruleNames.Add($"{StrictFwPrefix}{name["XGate Strict ".Length..]}");
                     }
                 }
                 finally
@@ -810,7 +821,7 @@ public static class WindowsNetworkCleaner
                 ruleObj = dynRules.Item(ruleName);
                 exists = ruleObj != null;
             }
-            catch (COMException)
+            catch (Exception ex) when (ex is FileNotFoundException or COMException)
             {
                 exists = false;
             }
