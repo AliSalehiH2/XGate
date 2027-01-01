@@ -96,4 +96,6 @@ public sealed class AppState
     public bool BlockQuic { get; set; } = true;
     public bool CompactMode { get; set; } = true;
     public bool TurboFastMode { get; set; }
+    public int? CustomTunMtu { get; set; }
+    public string? CustomTcpBufferSize { get; set; }
 }

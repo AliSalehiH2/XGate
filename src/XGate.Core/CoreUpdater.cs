@@ -584,13 +584,24 @@ public static class CoreUpdater
         catch { /* still locked by active tunnel */ }
     }
 
+    private const long MaxReleaseJsonBytes = 1024 * 1024;
+    private const long MaxCoreZipBytes = 150 * 1024 * 1024;
+    private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
+
     private static async Task<JsonDocument> FetchReleaseJsonAsync(HttpClient http, string url, CancellationToken ct)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
-        using var resp = await http.SendAsync(req, ct);
+        using var resp = await CoreHttp.SendWithValidatedRedirectsAsync(
+            http,
+            new Uri(url),
+            requestFactory: u =>
+            {
+                var r = new HttpRequestMessage(HttpMethod.Get, u);
+                r.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+                return r;
+            },
+            ct: ct);
         resp.EnsureSuccessStatusCode();
-        var body = await resp.Content.ReadAsStringAsync(ct);
+        var body = await CoreHttp.ReadBoundedStringAsync(resp.Content, MaxReleaseJsonBytes, ct);
         return JsonDocument.Parse(body);
     }
 
@@ -616,12 +627,16 @@ public static class CoreUpdater
 
     private static async Task DownloadAndVerifyZipAsync(HttpClient http, string url, string expectedSha, string dstZip, CancellationToken ct)
     {
-        using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+        using var resp = await CoreHttp.SendWithValidatedRedirectsAsync(http, new Uri(url), ct: ct);
         resp.EnsureSuccessStatusCode();
-        await using (var src = await resp.Content.ReadAsStreamAsync(ct))
-        await using (var dst = File.Create(dstZip))
+        try
         {
-            await src.CopyToAsync(dst, ct);
+            await CoreHttp.CopyToFileBoundedAsync(resp.Content, dstZip, MaxCoreZipBytes, ct: ct);
+        }
+        catch
+        {
+            SafeDelete(dstZip);
+            throw;
         }
 
         await using var fs = File.OpenRead(dstZip);
@@ -712,7 +727,7 @@ public static class CoreUpdater
     }
 
     private static HttpClient CreateDirectHttp(TimeSpan timeout) =>
-        CoreHttp.CreateDirectClient(timeout, "XGate-Windows", UpdateChecker.CurrentVersion, allowAutoRedirect: true, connectTimeout: TimeSpan.FromSeconds(12));
+        CoreHttp.CreateDirectClient(timeout, "XGate-Windows", UpdateChecker.CurrentVersion, allowAutoRedirect: false, connectTimeout: TimeSpan.FromSeconds(12));
 
     private static CoreMeta LoadMeta()
     {
@@ -729,7 +744,7 @@ public static class CoreUpdater
     {
         try
         {
-            File.WriteAllText(MetaPath, JsonSerializer.Serialize(meta, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(MetaPath, JsonSerializer.Serialize(meta, IndentedJson));
         }
         catch { }
     }

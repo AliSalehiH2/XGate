@@ -397,7 +397,7 @@ public static class XrayConfigBuilder
         {
             var ws = new JsonObject { ["path"] = string.IsNullOrWhiteSpace(node.WsPath) ? "/" : node.WsPath };
             if (!string.IsNullOrWhiteSpace(effectiveHttpHost))
-                ws["headers"] = new JsonObject { ["Host"] = effectiveHttpHost };
+                ws["host"] = effectiveHttpHost;
             ss["wsSettings"] = ws;
         }
         else if (net == "httpupgrade")

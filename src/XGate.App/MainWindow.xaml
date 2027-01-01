@@ -93,6 +93,125 @@
             </DoubleAnimation>
         </Storyboard>
 
+        <!-- Slow meditative halo kept visible while Connected (low opacity, GPU-cached) -->
+        <Storyboard x:Key="ConnectedHaloStoryboard" RepeatBehavior="Forever">
+            <DoubleAnimation Storyboard.TargetName="AstrolabeRotate" Storyboard.TargetProperty="Angle"
+                             From="0" To="360" Duration="0:1:20"/>
+            <DoubleAnimation Storyboard.TargetName="ShamsaRotate" Storyboard.TargetProperty="Angle"
+                             From="360" To="0" Duration="0:1:0"/>
+        </Storyboard>
+
+        <Storyboard x:Key="CompactConnectedHaloStoryboard" RepeatBehavior="Forever">
+            <DoubleAnimation Storyboard.TargetName="CompactAstrolabeRotate" Storyboard.TargetProperty="Angle"
+                             From="0" To="360" Duration="0:1:20"/>
+            <DoubleAnimation Storyboard.TargetName="CompactShamsaRotate" Storyboard.TargetProperty="Angle"
+                             From="360" To="0" Duration="0:1:0"/>
+        </Storyboard>
+
+        <Storyboard x:Key="CompactConnectingHaloStoryboard" RepeatBehavior="Forever">
+            <DoubleAnimation Storyboard.TargetName="CompactAstrolabeRotate" Storyboard.TargetProperty="Angle"
+                             From="0" To="360" Duration="0:0:10"/>
+            <DoubleAnimation Storyboard.TargetName="CompactShamsaRotate" Storyboard.TargetProperty="Angle"
+                             From="360" To="0" Duration="0:0:7"/>
+        </Storyboard>
+
+        <Style x:Key="DarkServerComboItem" TargetType="ComboBoxItem">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
+            <Setter Property="Padding" Value="9,6"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBoxItem">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="5" Margin="2,1" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#1E2636"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#162925"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DarkServerComboBox" TargetType="ComboBox">
+            <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
+            <Setter Property="FontFamily" Value="{StaticResource FontUi}"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="MaxDropDownHeight" Value="240"/>
+            <Setter Property="ItemContainerStyle" Value="{StaticResource DarkServerComboItem}"/>
+            <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+            <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <ToggleButton x:Name="ToggleButton"
+                                          Focusable="False"
+                                          ClickMode="Press"
+                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border x:Name="Bd" Background="#121722" BorderBrush="#24FFFFFF" BorderThickness="1" CornerRadius="7" Padding="8,4">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <ContentPresenter Grid.Column="0"
+                                                                  IsHitTestVisible="False"
+                                                                  Content="{Binding SelectionBoxItem, RelativeSource={RelativeSource AncestorType=ComboBox}}"
+                                                                  ContentTemplate="{Binding SelectionBoxItemTemplate, RelativeSource={RelativeSource AncestorType=ComboBox}}"
+                                                                  VerticalAlignment="Center"
+                                                                  Margin="0,0,6,0"/>
+                                                <Path Grid.Column="1" Data="M 0 0 L 4 4 L 8 0" Stroke="{StaticResource TextSecondary}" StrokeThickness="1.3"
+                                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" VerticalAlignment="Center"/>
+                                            </Grid>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Bd" Property="Background" Value="#182030"/>
+                                                <Setter TargetName="Bd" Property="BorderBrush" Value="#5510A86E"/>
+                                            </Trigger>
+                                            <Trigger Property="IsChecked" Value="True">
+                                                <Setter TargetName="Bd" Property="BorderBrush" Value="#8810A86E"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <Popup x:Name="Popup"
+                                   Placement="Bottom"
+                                   IsOpen="{TemplateBinding IsDropDownOpen}"
+                                   AllowsTransparency="True"
+                                   Focusable="False"
+                                   PopupAnimation="Fade"
+                                   VerticalOffset="3">
+                                <Border MinWidth="{TemplateBinding ActualWidth}"
+                                        MaxHeight="{TemplateBinding MaxDropDownHeight}"
+                                        Background="#10141E"
+                                        BorderBrush="#32FFFFFF"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="2,3">
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style x:Key="PillToggleStyle" TargetType="CheckBox">
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
@@ -221,163 +340,185 @@
 
     <Grid x:Name="RootFrameGrid" Background="{StaticResource BgCanvas}">
         <!-- ========================================================================= -->
-        <!-- VIEW A: WINDSCRIBE-INSPIRED ULTRA-CLEAN COMPACT MODE (344 x 492)         -->
+        <!-- VIEW A: TRUE ULTRA-COMPACT WINDSCRIBE-STYLE VIEW (348 x 176, NO DRAWER!)  -->
         <!-- ========================================================================= -->
         <Grid x:Name="WindscribeCompactRoot" Visibility="Collapsed" Background="#0B0D12">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
-                <RowDefinition Height="*"/>
-                <RowDefinition Height="38"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
-            <!-- ZONE 1: ATMOSPHERIC WINDSCRIBE TOP HERO (flush edge-to-edge, zero nested box!) -->
-            <Border x:Name="CompactHeroBg" Grid.Row="0" BorderBrush="#1AFFFFFF" BorderThickness="0,0,0,1">
+            <!-- ZONE 1: SLIM TOP CHROME + SLEEK FLUSH HERO CARD -->
+            <Border x:Name="CompactHeroBg" Grid.Row="0" BorderThickness="0">
                 <Border.Background>
                     <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                        <GradientStop Color="#131926" Offset="0"/>
-                        <GradientStop Color="#0E131D" Offset="1"/>
+                        <GradientStop Color="#141C2B" Offset="0"/>
+                        <GradientStop Color="#0D121B" Offset="1"/>
                     </LinearGradientBrush>
                 </Border.Background>
                 <StackPanel>
-                    <!-- Top Chrome Row (height 40, Full Mode is a REAL clickable button!) -->
-                    <Grid Height="40" Margin="14,0,8,0">
+                    <!-- Slim Top Chrome Row (32px) -->
+                    <Grid Height="32" Margin="12,0,6,0">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left">
-                            <Image Source="pack://application:,,,/Assets/xgate-logo.png" Width="20" Height="20" RenderOptions.BitmapScalingMode="HighQuality" Margin="0,0,7,0"/>
-                            <TextBlock Text="XGATE" FontFamily="{StaticResource FontDisplay}" FontSize="13.5" FontWeight="Bold" VerticalAlignment="Center"/>
-                            <Image Source="pack://application:,,,/Assets/iran-flag-lion.png" Width="22" Height="13" Margin="7,0,0,0" VerticalAlignment="Center" RenderOptions.BitmapScalingMode="HighQuality"/>
+                            <Image Source="pack://application:,,,/Assets/xgate-logo.png" Width="16" Height="16" RenderOptions.BitmapScalingMode="HighQuality" Margin="0,0,6,0"/>
+                            <TextBlock Text="XGATE" FontFamily="{StaticResource FontDisplay}" FontSize="12" FontWeight="Bold" VerticalAlignment="Center"/>
+                            <Image Source="pack://application:,,,/Assets/iran-flag-lion.png" Width="18" Height="10.5" Margin="6,0,0,0" VerticalAlignment="Center" RenderOptions.BitmapScalingMode="HighQuality"/>
+                            <TextBlock x:Name="CompactVersionText" Text="v1.7.0" FontFamily="{StaticResource FontMono}" FontSize="9" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" Margin="5,1,0,0"/>
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
-                            <Button x:Name="CompactToFullBtn" Content="Full Mode" Style="{StaticResource ModeSwitchBtn}" Margin="0,0,4,0" Click="ViewModeBtn_Click" ToolTip="Switch to Full Classic Dashboard"/>
-                            <Button Style="{StaticResource CaptionBtn}" Width="32" Height="28" Click="MinimizeBtn_Click" ToolTip="Minimize">
-                                <Path Data="M 0 0 H 9" Stroke="{StaticResource TextSecondary}" StrokeThickness="1.3" Width="9" Height="1"/>
+                            <Button x:Name="CompactToMiniBtn" Content="Mini" Style="{StaticResource ModeSwitchBtn}" Padding="7,2" Margin="0,0,3,0" Click="EnterMiniModeBtn_Click" ToolTip="Float as Mini Orb Widget"/>
+                            <Button x:Name="CompactToFullBtn" Content="Full" Style="{StaticResource ModeSwitchBtn}" Padding="7,2" Margin="0,0,2,0" Click="ViewModeBtn_Click" ToolTip="Switch to Full Classic Dashboard"/>
+                            <Button Style="{StaticResource CaptionBtn}" Width="26" Height="22" Click="MinimizeBtn_Click" ToolTip="Minimize">
+                                <Path Data="M 0 0 H 8" Stroke="{StaticResource TextSecondary}" StrokeThickness="1.3" Width="8" Height="1"/>
                             </Button>
-                            <Button Style="{StaticResource CaptionCloseBtn}" Width="32" Height="28" Click="CloseBtn_Click" ToolTip="Minimize to Tray">
-                                <Path Data="M 0 0 L 8 8 M 8 0 L 0 8" Stroke="{StaticResource TextSecondary}" StrokeThickness="1.3" Width="8" Height="8"/>
+                            <Button Style="{StaticResource CaptionCloseBtn}" Width="26" Height="22" Click="CloseBtn_Click" ToolTip="Minimize to Tray">
+                                <Path Data="M 0 0 L 7 7 M 7 0 L 0 7" Stroke="{StaticResource TextSecondary}" StrokeThickness="1.3" Width="7" Height="7"/>
                             </Button>
                         </StackPanel>
                     </Grid>
 
-                    <!-- Main Windscribe Hero Body -->
-                    <Grid Margin="18,6,18,14">
+                    <!-- Compact Hero Row: Status + Server Name + Circular Power Button with slow halo -->
+                    <Grid Margin="14,2,12,8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
 
-                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-                            <Border x:Name="CompactStatusBadge" Background="#1E2534" CornerRadius="4" Padding="6,2" HorizontalAlignment="Left" Margin="0,0,0,6">
-                                <TextBlock x:Name="CompactStatusBadgeText" Text="OFF" FontFamily="{StaticResource FontMono}" FontSize="9.5" FontWeight="Bold" Foreground="{StaticResource TextMuted}"/>
+                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,0">
+                            <Border x:Name="CompactStatusBadge" Background="#1E2534" CornerRadius="4" Padding="6,2" HorizontalAlignment="Left" Margin="0,0,0,4">
+                                <TextBlock x:Name="CompactStatusBadgeText" Text="OFF" FontFamily="{StaticResource FontMono}" FontSize="9" FontWeight="Bold" Foreground="{StaticResource TextMuted}"/>
                             </Border>
-                            <TextBlock x:Name="CompactNodeNameText" Text="No Server" FontFamily="{StaticResource FontDisplay}" FontSize="19.5" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis"/>
-                            <TextBlock x:Name="CompactHeroSubText" Text="Tap power to connect" FontFamily="{StaticResource FontMono}" FontSize="10.5" Foreground="{StaticResource TextSecondary}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="CompactNodeNameText" Text="No Server" FontFamily="{StaticResource FontDisplay}" FontSize="17" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="CompactHeroSubText" Text="Tap power to connect" FontFamily="{StaticResource FontMono}" FontSize="10" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
 
-                        <!-- Iconic Windscribe Circular Power Button -->
-                        <Grid Grid.Column="1" Width="72" Height="72" VerticalAlignment="Center" Cursor="Hand" MouseLeftButtonUp="HeroOrb_Click" ToolTip="Connect / Disconnect VPN">
-                            <Ellipse x:Name="CompactPowerHalo" Width="72" Height="72" Fill="#0010A86E"/>
-                            <Ellipse x:Name="CompactPowerRing" Width="64" Height="64" Stroke="{StaticResource IranTricolourRingBrush}" StrokeThickness="2.4" Opacity="0.72">
+                        <Grid Grid.Column="1" Width="68" Height="68" VerticalAlignment="Center" Cursor="Hand" MouseLeftButtonUp="HeroOrb_Click" ToolTip="Connect / Disconnect VPN">
+                            <Ellipse x:Name="CompactPowerHalo" Width="66" Height="66" Fill="#0010A86E" IsHitTestVisible="False"/>
+                            <Image x:Name="CompactAstrolabe"
+                                   Source="pack://application:,,,/Assets/orb-astrolabe-outer.png"
+                                   Width="68" Height="68"
+                                   Opacity="0"
+                                   IsHitTestVisible="False"
+                                   RenderTransformOrigin="0.5,0.5"
+                                   RenderOptions.BitmapScalingMode="HighQuality">
+                                <Image.CacheMode>
+                                    <BitmapCache RenderAtScale="1"/>
+                                </Image.CacheMode>
+                                <Image.RenderTransform>
+                                    <RotateTransform x:Name="CompactAstrolabeRotate" Angle="0"/>
+                                </Image.RenderTransform>
+                            </Image>
+                            <Image x:Name="CompactShamsa"
+                                   Source="pack://application:,,,/Assets/orb-shamsa-rosette.png"
+                                   Width="60" Height="60"
+                                   Opacity="0"
+                                   IsHitTestVisible="False"
+                                   RenderTransformOrigin="0.5,0.5"
+                                   RenderOptions.BitmapScalingMode="HighQuality">
+                                <Image.CacheMode>
+                                    <BitmapCache RenderAtScale="1"/>
+                                </Image.CacheMode>
+                                <Image.RenderTransform>
+                                    <RotateTransform x:Name="CompactShamsaRotate" Angle="0"/>
+                                </Image.RenderTransform>
+                            </Image>
+                            <Ellipse x:Name="CompactPowerRing" Width="46" Height="46" Stroke="{StaticResource IranTricolourRingBrush}" StrokeThickness="2.1" Opacity="0.78">
                                 <Ellipse.Fill>
                                     <RadialGradientBrush Center="0.35,0.3" RadiusX="0.85" RadiusY="0.85">
-                                        <GradientStop Color="#202736" Offset="0"/>
+                                        <GradientStop Color="#222A3A" Offset="0"/>
                                         <GradientStop Color="#121620" Offset="1"/>
                                     </RadialGradientBrush>
                                 </Ellipse.Fill>
                             </Ellipse>
                             <Path x:Name="CompactPowerIcon"
                                   Data="M 12 2 V 11 M 17.6 5.6 A 8 8 0 1 1 6.4 5.6"
-                                  Width="24" Height="24" Stretch="Uniform"
+                                  Width="18" Height="18" Stretch="Uniform"
                                   Stroke="{StaticResource TextPrimary}" StrokeThickness="2.2"
                                   StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                  HorizontalAlignment="Center" VerticalAlignment="Center"
+                                  IsHitTestVisible="False"/>
                         </Grid>
                     </Grid>
-
-                    <!-- Compact Kill Switch Lock Banner (only shown if KS locked while disconnected) -->
-                    <Border x:Name="CompactKsReleaseBar" Background="#2B1418" BorderBrush="#55EF4444" BorderThickness="0,1,0,0" Padding="14,6" Visibility="Collapsed">
-                        <Grid>
-                            <TextBlock Text="Kill Switch locking internet" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource StatusRed}" VerticalAlignment="Center"/>
-                            <Button Content="Release" Style="{StaticResource QuietLinkBtn}" Foreground="{StaticResource StatusRed}" HorizontalAlignment="Right" Click="ReleaseKillSwitchBtn_Click"/>
-                        </Grid>
-                    </Border>
-
-                    <!-- Slim Flush Route + Turbo Bar -->
-                    <Border Background="#18000000" BorderBrush="#12FFFFFF" BorderThickness="0,1,0,0" Padding="12,6">
-                        <Grid>
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left">
-                                <RadioButton x:Name="CompactGlobalRadio" Content="Global" Style="{StaticResource MiniSegRadio}" GroupName="CompactRoute" IsChecked="True" Checked="CompactRouteMode_Changed"/>
-                                <RadioButton x:Name="CompactBypassRadio" Content="Bypass IR" Style="{StaticResource MiniSegRadio}" GroupName="CompactRoute" Checked="CompactRouteMode_Changed"/>
-                                <RadioButton x:Name="CompactStrictRadio" Content="Strict" Style="{StaticResource MiniSegRadio}" GroupName="CompactRoute" Checked="CompactRouteMode_Changed"/>
-                            </StackPanel>
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
-                                <CheckBox x:Name="CompactTurboToggle" Style="{StaticResource SmallPillToggleStyle}" IsChecked="False" VerticalAlignment="Center" Margin="0,0,5,0"
-                                          ToolTip="⚡ Turbo Fast Mode: instant connect, MTU 1420 + 4MB + QUIC ON, skips Kill Switch &amp; proxy cleanup"
-                                          Checked="CompactTurboToggle_Changed" Unchecked="CompactTurboToggle_Changed"/>
-                                <TextBlock Text="⚡Turbo" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource StatusAmber}" VerticalAlignment="Center"/>
-                            </StackPanel>
-                        </Grid>
-                    </Border>
                 </StackPanel>
             </Border>
 
-            <!-- ZONE 2: ULTRA-CLEAN FLUSH EDGE-TO-EDGE SERVER LIST (NO boxes, NO IP/tag clutter!) -->
-            <Grid Grid.Row="1">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="*"/>
-                </Grid.RowDefinitions>
-                <Grid Grid.Row="0" Margin="16,9,10,4">
-                    <TextBlock Text="LOCATIONS" FontSize="9.5" FontWeight="SemiBold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                        <Button x:Name="CompactSyncBtn" Content="Sync" Style="{StaticResource QuietLinkBtn}" Click="SyncSubBtn_Click"/>
-                        <Button x:Name="CompactPingBtn" Content="Ping" Style="{StaticResource QuietLinkBtn}" Click="TestAllBtn_Click"/>
-                        <Button x:Name="CompactBestBtn" Content="Best" Style="{StaticResource QuietLinkBtn}" Click="AutoBestBtn_Click"/>
-                    </StackPanel>
-                </Grid>
-
-                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-                    <ItemsControl x:Name="CompactServersList">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <Border Background="Transparent" BorderBrush="#0DFFFFFF" BorderThickness="0,0,0,1" Padding="16,10" Cursor="Hand"
-                                        MouseLeftButtonUp="ServerCard_Click" Tag="{Binding Node.Id}">
-                                    <Border.Style>
-                                        <Style TargetType="Border">
-                                            <Style.Triggers>
-                                                <Trigger Property="IsMouseOver" Value="True">
-                                                    <Setter Property="Background" Value="#0EFFFFFF"/>
-                                                </Trigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </Border.Style>
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto"/>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                        </Grid.ColumnDefinitions>
-                                        <Ellipse Grid.Column="0" Width="7" Height="7" Fill="{Binding IndicatorBrush}" VerticalAlignment="Center" Margin="0,0,11,0"/>
-                                        <TextBlock Grid.Column="1" Text="{Binding Node.Name}" FontSize="13" FontWeight="Medium" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                                        <TextBlock Grid.Column="2" Text="{Binding PingText}" FontFamily="{StaticResource FontMono}" FontSize="11.5" Foreground="{Binding PingBrush}" VerticalAlignment="Center" Margin="10,0,0,0"/>
-                                    </Grid>
-                                </Border>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </ScrollViewer>
-            </Grid>
-
-            <!-- ZONE 3: WHISPER-CLEAN SLIM BOTTOM BAR -->
-            <Border Grid.Row="2" Background="#10131B" BorderBrush="#16FFFFFF" BorderThickness="0,1,0,0" Padding="14,0">
+            <!-- ZONE 2: KILL SWITCH RELEASE BANNER (only shown if KS locked while disconnected) -->
+            <Border x:Name="CompactKsReleaseBar" Grid.Row="1" Background="#2B1418" BorderBrush="#55EF4444" BorderThickness="0,1,0,0" Padding="12,5" Visibility="Collapsed">
                 <Grid>
-                    <StackPanel x:Name="CompactKillSwitchWrap" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left">
-                        <CheckBox x:Name="CompactKillSwitchToggle" Style="{StaticResource SmallPillToggleStyle}" IsChecked="True" VerticalAlignment="Center" Margin="0,0,6,0"
-                                  ToolTip="Native WFP Kill Switch" Checked="CompactKillSwitchToggle_Changed" Unchecked="CompactKillSwitchToggle_Changed"/>
-                        <TextBlock Text="KS" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                        <TextBlock x:Name="CompactVersionText" Text="v1.6.9" FontFamily="{StaticResource FontMono}" FontSize="10" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
+                    <TextBlock Text="Kill Switch locking internet" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource StatusRed}" VerticalAlignment="Center"/>
+                    <Button Content="Release" Style="{StaticResource QuietLinkBtn}" Foreground="{StaticResource StatusRed}" HorizontalAlignment="Right" Click="ReleaseKillSwitchBtn_Click"/>
+                </Grid>
+            </Border>
+
+            <!-- ZONE 3: ALWAYS-VISIBLE SERVER DROPDOWN + SYNC / PING / BEST -->
+            <Border Grid.Row="2" Background="#0E121B" BorderBrush="#14FFFFFF" BorderThickness="0,1,0,0" Padding="10,5">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <ComboBox x:Name="CompactServerCombo"
+                              Grid.Column="0"
+                              Style="{StaticResource DarkServerComboBox}"
+                              SelectionChanged="CompactServerCombo_SelectionChanged"
+                              Margin="0,0,5,0"
+                              ToolTip="Select server (auto-switches if connected)">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Ellipse Grid.Column="0" Width="6" Height="6" Fill="{Binding IndicatorBrush}" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                                    <TextBlock Grid.Column="1" Text="{Binding Node.Name}" FontSize="11.5" FontWeight="Medium" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Grid.Column="2" Text="{Binding PingText}" FontFamily="{StaticResource FontMono}" FontSize="10" Foreground="{Binding PingBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                </Grid>
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+
+                    <Button x:Name="CompactSyncBtn" Grid.Column="1" Content="↻" Style="{StaticResource QuietLinkBtn}"
+                            FontSize="12.5" FontWeight="Bold" Foreground="{StaticResource TextSecondary}"
+                            Width="28" Height="26" Margin="0,0,2,0"
+                            Click="SyncSubBtn_Click" ToolTip="Sync Subscriptions"/>
+                    <Button x:Name="CompactPingBtn" Grid.Column="2" Content="Ping" Style="{StaticResource QuietLinkBtn}"
+                            FontSize="10" Padding="6,4" Margin="0,0,2,0"
+                            Click="TestAllBtn_Click" ToolTip="Test server latency"/>
+                    <Button x:Name="CompactBestBtn" Grid.Column="3" Content="Best" Style="{StaticResource QuietLinkBtn}"
+                            FontSize="10" Padding="6,4"
+                            Click="AutoBestBtn_Click" ToolTip="Auto-pick &amp; connect fastest server"/>
+                </Grid>
+            </Border>
+
+            <!-- ZONE 4: ULTRA-COMPACT 1-LINE CONTROL STRIP (32px) -->
+            <Border Grid.Row="3" Background="#090C12" BorderBrush="#12FFFFFF" BorderThickness="0,1,0,0" Padding="8,4">
+                <Grid>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left">
+                        <RadioButton x:Name="CompactGlobalRadio" Content="All" Style="{StaticResource MiniSegRadio}" Padding="7,3" GroupName="CompactRoute" IsChecked="True" Checked="CompactRouteMode_Changed" ToolTip="Global True VPN"/>
+                        <RadioButton x:Name="CompactBypassRadio" Content="IR" Style="{StaticResource MiniSegRadio}" Padding="7,3" GroupName="CompactRoute" Checked="CompactRouteMode_Changed" ToolTip="Bypass Iran"/>
+                        <RadioButton x:Name="CompactStrictRadio" Content="Strict" Style="{StaticResource MiniSegRadio}" Padding="7,3" GroupName="CompactRoute" Checked="CompactRouteMode_Changed" ToolTip="Strict Anti-Leak"/>
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
-                        <Button x:Name="CompactUpdateBtn" Content="Update" Style="{StaticResource QuietLinkBtn}" Padding="8,3" Margin="0,0,2,0" Click="CompactUpdateBtn_Click"/>
-                        <Button Content="Doctor" Style="{StaticResource QuietLinkBtn}" Padding="8,3" Click="OpenDoctorBtn_Click"/>
+                        <CheckBox x:Name="CompactTurboToggle" Style="{StaticResource SmallPillToggleStyle}" IsChecked="False" VerticalAlignment="Center" Margin="0,0,3,0"
+                                  ToolTip="Turbo Fast Mode (speed only — not recommended for sensitive use)"
+                                  Checked="CompactTurboToggle_Changed" Unchecked="CompactTurboToggle_Changed"/>
+                        <TextBlock Text="⚡" FontSize="10" Foreground="{StaticResource StatusAmber}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <StackPanel x:Name="CompactKillSwitchWrap" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,4,0">
+                            <CheckBox x:Name="CompactKillSwitchToggle" Style="{StaticResource SmallPillToggleStyle}" IsChecked="True" VerticalAlignment="Center" Margin="0,0,3,0"
+                                      ToolTip="Native WFP Kill Switch" Checked="CompactKillSwitchToggle_Changed" Unchecked="CompactKillSwitchToggle_Changed"/>
+                            <TextBlock Text="KS" FontSize="9" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <Button x:Name="CompactAutoTuneBtn" Content="Tune" Style="{StaticResource QuietLinkBtn}" Padding="5,2" FontSize="9.5" Click="AutoTuneBtn_Click" ToolTip="Auto-Tune MTU, buffer, Safe/Turbo &amp; best server"/>
+                        <Button Content="Doc" Style="{StaticResource QuietLinkBtn}" Padding="5,2" FontSize="9.5" Click="OpenDoctorBtn_Click" ToolTip="Open Network Doctor"/>
+                        <Button x:Name="CompactUpdateBtn" Content="Upd" Style="{StaticResource QuietLinkBtn}" Padding="5,2" FontSize="9.5" Click="CompactUpdateBtn_Click" ToolTip="Check / Install Updates"/>
                     </StackPanel>
                 </Grid>
             </Border>
@@ -419,6 +560,7 @@
                     </Border>
 
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Button x:Name="FullToMiniBtn" Content="Mini" Style="{StaticResource ModeSwitchBtn}" Margin="0,0,5,0" Click="EnterMiniModeBtn_Click" ToolTip="Float as Mini Orb Widget"/>
                         <Button x:Name="FullToCompactBtn" Content="Compact" Style="{StaticResource ModeSwitchBtn}" Margin="0,0,8,0" Click="ViewModeBtn_Click" ToolTip="Switch to Windscribe-style Compact Mode"/>
                         <Button Style="{StaticResource CaptionBtn}" Click="MinimizeBtn_Click" ToolTip="Minimize">
                             <Path Data="M 0 0 H 10" Stroke="{StaticResource TextSecondary}" StrokeThickness="1.3" Width="10" Height="1"/>
@@ -469,6 +611,41 @@
                                     <TextBlock Text="Diagnostics" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
                                 </StackPanel>
                             </Button>
+
+                            <TextBlock Text="TUNING" Style="{StaticResource SectionLabel}" Margin="10,16,0,7"/>
+
+                            <Button x:Name="AutoTuneBtn" Style="{StaticResource NavBtn}"
+                                    Background="#13221D" BorderBrush="#3810A86E" Foreground="{StaticResource StatusGreen}"
+                                    Click="AutoTuneBtn_Click"
+                                    ToolTip="Benchmark Path MTU, RTT, jitter, packet loss &amp; best server (Safe or Unsafe Turbo)">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Data="M 13 2 L 4 14 H 11 L 10 22 L 19 10 H 12 Z"
+                                          Width="14" Height="14" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.6" StrokeLineJoin="Round" Margin="0,0,10,0"/>
+                                    <TextBlock x:Name="AutoTuneBtnLabel" Text="Auto-Tune" FontWeight="SemiBold" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                </StackPanel>
+                            </Button>
+
+                            <Button x:Name="DefaultTuningBtn" Style="{StaticResource NavBtn}"
+                                    Click="ResetDefaultTuningBtn_Click"
+                                    ToolTip="Reset MTU, TCP buffer, Turbo, Kill Switch, QUIC &amp; Route to factory defaults">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Data="M 3 12 A 9 9 0 1 0 6 5.3 L 3 8 M 3 3 V 8 H 8"
+                                          Width="14" Height="14" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Margin="0,0,10,0"/>
+                                    <TextBlock Text="Reset Default" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                </StackPanel>
+                            </Button>
+
+                            <TextBlock x:Name="SidebarProfileHintText" Text="Profile: Default (1360 · 2MB)" FontFamily="{StaticResource FontMono}" FontSize="9.5" Foreground="{StaticResource TextMuted}" Margin="10,4,4,0" TextTrimming="CharacterEllipsis"/>
+
+                            <Border x:Name="AutoTuneProgressCard" Background="#121A22" BorderBrush="#4010B981" BorderThickness="1" CornerRadius="9" Padding="10,8" Margin="0,10,0,0" Visibility="Collapsed">
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
+                                        <Ellipse Width="6" Height="6" Fill="{StaticResource StatusGreen}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <TextBlock Text="TUNING LIVE" FontFamily="{StaticResource FontMono}" FontSize="9" FontWeight="Bold" Foreground="{StaticResource StatusGreen}"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="AutoTuneProgressText" Text="Starting…" FontFamily="{StaticResource FontMono}" FontSize="9.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
 
                         <!-- ADMIN / SYSTEM FOOTER -->
@@ -489,7 +666,7 @@
                                     </StackPanel>
                                     <TextBlock x:Name="CleanNetStatusText" Text="Clean Network Enforced" FontSize="11" Foreground="{StaticResource TextMuted}" Margin="0,4,0,6" TextTrimming="CharacterEllipsis"/>
                                     <Grid Margin="0,0,0,3">
-                                        <TextBlock x:Name="AppVersionText" Text="v1.6.9" FontFamily="{StaticResource FontMono}" FontSize="10" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="AppVersionText" Text="v1.7.0" FontFamily="{StaticResource FontMono}" FontSize="10" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
                                         <Button x:Name="CheckUpdatesBtn" Content="Check Updates" Style="{StaticResource GhostBtn}" Padding="7,3" FontSize="10" HorizontalAlignment="Right" Click="CheckUpdatesBtn_Click"/>
                                     </Grid>
                                     <TextBlock x:Name="CoreGeoVersionText" Text="Xray · IR rules" FontFamily="{StaticResource FontMono}" FontSize="9.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,6" TextTrimming="CharacterEllipsis"/>
@@ -946,65 +1123,142 @@
                     </Grid.RowDefinitions>
 
                     <Grid Grid.Row="0" Margin="0,0,0,12">
-                        <StackPanel>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
                             <TextBlock Text="Network Doctor &amp; Auto-Fix" FontFamily="{StaticResource FontDisplay}" FontSize="20" FontWeight="Bold"/>
-                            <TextBlock Text="Finds &amp; fixes real Windows issues: stale proxies, clock drift, IPv6/DNS leaks, QUIC/Gemini blocks, and conflicting VPNs." FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,0"/>
+                            <TextBlock Text="Finds &amp; fixes real Windows issues: stale proxies, clock drift, IPv6/DNS leaks, QUIC/Gemini blocks, and conflicting VPNs." FontSize="11.8" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,3,0,0"/>
                         </StackPanel>
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                            <Button x:Name="RunDiagnosisBtn" Content="Run Full Diagnosis" Style="{StaticResource PrimaryBtn}" Padding="13,7" Margin="0,0,8,0" Click="RunDiagnosisBtn_Click"/>
-                            <Button x:Name="FixAllBtn" Content="Fix All" Style="{StaticResource GhostBtn}" Padding="11,7" Margin="0,0,8,0" Click="FixAllBtn_Click" IsEnabled="False"/>
-                            <Button x:Name="RescueNetBtn" Content="Reset Network" Style="{StaticResource GhostBtn}" Padding="11,7" Margin="0,0,8,0" Click="RescueNetBtn_Click" ToolTip="Emergency reset: disconnects VPN, clears proxies/routes, resets DNS to DHCP, flushes Winsock"/>
-                            <Button x:Name="CopyDiagBtn" Content="Copy Report" Style="{StaticResource GhostBtn}" Padding="11,7" Click="CopyDiagReportBtn_Click" ToolTip="Copies a privacy-safe report (no passwords/UUIDs/sub links) for Telegram support"/>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <Button x:Name="RunDiagnosisBtn" Content="Run Diagnosis" Style="{StaticResource PrimaryBtn}" Padding="13,7" Margin="0,0,7,0" Click="RunDiagnosisBtn_Click"/>
+                            <Button x:Name="FixAllBtn" Content="Fix All" Style="{StaticResource GhostBtn}" Padding="11,7" Margin="0,0,7,0" Click="FixAllBtn_Click" IsEnabled="False"/>
+                            <Button x:Name="RescueNetBtn" Content="Reset Network" Style="{StaticResource GhostBtn}" Padding="11,7" Margin="0,0,7,0" Click="RescueNetBtn_Click" ToolTip="Emergency reset: disconnects VPN, clears proxies/routes, resets DNS to DHCP, flushes Winsock"/>
+                            <Button x:Name="CopyDiagBtn" Content="Copy Report" Style="{StaticResource GhostBtn}" Padding="11,7" Click="CopyDiagReportBtn_Click" ToolTip="Copies a privacy-safe report (no passwords/UUIDs/sub links) for support"/>
                         </StackPanel>
                     </Grid>
 
-                    <!-- VERDICT SUMMARY BANNER (Bilingual English + Persian) -->
+                    <!-- VERDICT SUMMARY BANNER (Bilingual English + clean RTL Persian row) -->
                     <Border x:Name="DiagSummaryBanner" Grid.Row="1" Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="14,11" Margin="0,0,0,10">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Grid.Column="0" Margin="0,0,12,0">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
                                     <Ellipse x:Name="DiagSummaryDot" Width="8.5" Height="8.5" Fill="{StaticResource TextMuted}" VerticalAlignment="Center" Margin="0,0,9,0"/>
-                                    <TextBlock x:Name="DiagSummaryTitle" Text="Click 'Run Full Diagnosis' to find out if it's your PC, ISP, browser, or the server." FontWeight="SemiBold" FontSize="12.8" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="DiagSummaryTitle" Text="Click 'Run Diagnosis' to check whether an issue is your PC, ISP, browser, or the server." FontWeight="SemiBold" FontSize="12.6" TextWrapping="Wrap" VerticalAlignment="Center"/>
                                 </StackPanel>
-                                <TextBlock x:Name="DiagSummaryFa" Text="برای اینکه دقیق مشخص شود مشکل از ویندوز/مرورگر/اینترنت شماست یا سرور، دکمه Run Full Diagnosis را بزنید." FlowDirection="RightToLeft" FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="17,3,0,0"/>
-                                <TextBlock x:Name="DiagSummaryAction" Text="" FontSize="10.8" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="17,2,0,0" Visibility="Collapsed"/>
-                            </StackPanel>
-                            <TextBlock x:Name="DiagSummaryMeta" Grid.Column="1" Text="15 real checks" FontFamily="{StaticResource FontMono}" FontSize="11" Foreground="{StaticResource TextMuted}" HorizontalAlignment="Right" VerticalAlignment="Top"/>
-                        </Grid>
+                                <Border Grid.Column="1" Background="{StaticResource BgElevated}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="6" Padding="8,3" VerticalAlignment="Center">
+                                    <TextBlock x:Name="DiagSummaryMeta" Text="15 real checks" FontFamily="{StaticResource FontMono}" FontSize="10.2" Foreground="{StaticResource TextMuted}"/>
+                                </Border>
+                            </Grid>
+                            <Border Height="1" Background="#12FFFFFF" Margin="0,8,0,6"/>
+                            <TextBlock x:Name="DiagSummaryFa"
+                                       Text="برای اینکه مشخص شود مشکل از ویندوز، مرورگر، اینترنت شماست یا سرور، روی دکمه Run Diagnosis بزنید."
+                                       FlowDirection="RightToLeft"
+                                       TextAlignment="Left"
+                                       HorizontalAlignment="Stretch"
+                                       FontSize="11.5"
+                                       Foreground="{StaticResource TextSecondary}"
+                                       TextWrapping="Wrap"/>
+                            <TextBlock x:Name="DiagSummaryAction" Text="" FontSize="10.8" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,5,0,0" Visibility="Collapsed"/>
+                        </StackPanel>
                     </Border>
 
-                    <!-- CHECK CARDS -->
+                    <!-- CHECK CARDS + CLEAN EMPTY STATE PREVIEW -->
                     <Border Grid.Row="2" Style="{StaticResource CardBorder}" Padding="10" Margin="0,0,0,10">
-                        <ScrollViewer VerticalScrollBarVisibility="Auto">
-                            <ItemsControl x:Name="DiagItemsList">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <Border Margin="0,0,4,7" Background="{StaticResource BgElevated}" BorderBrush="{Binding BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12,9">
-                                            <Grid>
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="Auto"/>
-                                                    <ColumnDefinition Width="*"/>
-                                                    <ColumnDefinition Width="Auto"/>
-                                                </Grid.ColumnDefinitions>
-                                                <Border Grid.Column="0" Background="{Binding BadgeBg}" CornerRadius="5" Padding="7,3" VerticalAlignment="Top" Margin="0,1,11,0" MinWidth="46">
-                                                    <TextBlock Text="{Binding BadgeText}" FontFamily="{StaticResource FontMono}" FontSize="9.5" FontWeight="SemiBold" Foreground="{Binding BadgeFg}" HorizontalAlignment="Center"/>
-                                                </Border>
-                                                <StackPanel Grid.Column="1" Margin="0,0,10,0">
-                                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="12.5"/>
-                                                    <TextBlock Text="{Binding Detail}" FontSize="11.2" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
-                                                </StackPanel>
-                                                <Button Grid.Column="2" Content="{Binding FixLabel}" Style="{StaticResource GhostBtn}" Padding="10,5" FontSize="11"
-                                                        VerticalAlignment="Center" Visibility="{Binding FixVisibility}" Tag="{Binding Id}" Click="FixSingleDiagBtn_Click"/>
-                                            </Grid>
-                                        </Border>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </ScrollViewer>
+                        <Grid>
+                            <StackPanel x:Name="DiagEmptyState" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="660" Margin="12,8">
+                                <TextBlock Text="15 AUTOMATED CHECKS COVERED" Style="{StaticResource SectionLabel}" HorizontalAlignment="Center" Margin="0,0,0,12"/>
+                                <UniformGrid Columns="3" Margin="0,0,0,14">
+                                    <Border Background="{StaticResource BgElevated}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="11,9" Margin="4">
+                                        <StackPanel>
+                                            <TextBlock Text="Admin &amp; Wintun" FontWeight="SemiBold" FontSize="11.5" Foreground="{StaticResource TextPrimary}"/>
+                                            <TextBlock Text="Elevation &amp; TUN adapter health" FontSize="10" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Background="{StaticResource BgElevated}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="11,9" Margin="4">
+                                        <StackPanel>
+                                            <TextBlock Text="Proxies &amp; PAC" FontWeight="SemiBold" FontSize="11.5" Foreground="{StaticResource TextPrimary}"/>
+                                            <TextBlock Text="WinINet, HKLM, WinHTTP &amp; env" FontSize="10" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Background="{StaticResource BgElevated}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="11,9" Margin="4">
+                                        <StackPanel>
+                                            <TextBlock Text="System Clock" FontWeight="SemiBold" FontSize="11.5" Foreground="{StaticResource TextPrimary}"/>
+                                            <TextBlock Text="TLS / Reality time-drift check" FontSize="10" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Background="{StaticResource BgElevated}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="11,9" Margin="4">
+                                        <StackPanel>
+                                            <TextBlock Text="WFP Kill Switch" FontWeight="SemiBold" FontSize="11.5" Foreground="{StaticResource TextPrimary}"/>
+                                            <TextBlock Text="Native BFE filter integrity" FontSize="10" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Background="{StaticResource BgElevated}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="11,9" Margin="4">
+                                        <StackPanel>
+                                            <TextBlock Text="IPv6 &amp; WebRTC" FontWeight="SemiBold" FontSize="11.5" Foreground="{StaticResource TextPrimary}"/>
+                                            <TextBlock Text="Leak block &amp; browser policy" FontSize="10" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Background="{StaticResource BgElevated}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="11,9" Margin="4">
+                                        <StackPanel>
+                                            <TextBlock Text="DNS &amp; Sinkhole" FontWeight="SemiBold" FontSize="11.5" Foreground="{StaticResource TextPrimary}"/>
+                                            <TextBlock Text="ISP poisoning &amp; adapter DNS" FontSize="10" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Background="{StaticResource BgElevated}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="11,9" Margin="4">
+                                        <StackPanel>
+                                            <TextBlock Text="Routes &amp; GeoIR" FontWeight="SemiBold" FontSize="11.5" Foreground="{StaticResource TextPrimary}"/>
+                                            <TextBlock Text="Stale routes &amp; IR rules age" FontSize="10" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Background="{StaticResource BgElevated}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="11,9" Margin="4">
+                                        <StackPanel>
+                                            <TextBlock Text="QUIC / Gemini" FontWeight="SemiBold" FontSize="11.5" Foreground="{StaticResource TextPrimary}"/>
+                                            <TextBlock Text="Exit IP &amp; reachability probe" FontSize="10" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Background="{StaticResource BgElevated}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="11,9" Margin="4">
+                                        <StackPanel>
+                                            <TextBlock Text="VPN Conflicts" FontWeight="SemiBold" FontSize="11.5" Foreground="{StaticResource TextPrimary}"/>
+                                            <TextBlock Text="Competing TUN/proxy clients" FontSize="10" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                    </Border>
+                                </UniformGrid>
+                                <Button Content="Run Full Diagnosis" Style="{StaticResource PrimaryBtn}" Padding="20,8" HorizontalAlignment="Center" Click="RunDiagnosisBtn_Click"/>
+                            </StackPanel>
+
+                            <ScrollViewer x:Name="DiagResultsScroll" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+                                <ItemsControl x:Name="DiagItemsList">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Margin="0,0,4,7" Background="{StaticResource BgElevated}" BorderBrush="{Binding BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12,9">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <Border Grid.Column="0" Background="{Binding BadgeBg}" CornerRadius="5" Padding="7,3" VerticalAlignment="Top" Margin="0,1,11,0" MinWidth="46">
+                                                        <TextBlock Text="{Binding BadgeText}" FontFamily="{StaticResource FontMono}" FontSize="9.5" FontWeight="SemiBold" Foreground="{Binding BadgeFg}" HorizontalAlignment="Center"/>
+                                                    </Border>
+                                                    <StackPanel Grid.Column="1" Margin="0,0,10,0">
+                                                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="12.5"/>
+                                                        <TextBlock Text="{Binding Detail}" FontSize="11.2" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                                    </StackPanel>
+                                                    <Button Grid.Column="2" Content="{Binding FixLabel}" Style="{StaticResource GhostBtn}" Padding="10,5" FontSize="11"
+                                                            VerticalAlignment="Center" Visibility="{Binding FixVisibility}" Tag="{Binding Id}" Click="FixSingleDiagBtn_Click"/>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </Grid>
                     </Border>
 
                     <Grid Grid.Row="3" Margin="0,0,0,5">
@@ -1014,7 +1268,7 @@
                             <Button Content="Copy Logs" Style="{StaticResource GhostBtn}" Padding="8,3" FontSize="10.5" Click="CopyLogsBtn_Click"/>
                         </StackPanel>
                     </Grid>
-                    <TextBox x:Name="LogsTextBox" Grid.Row="4" Style="{StaticResource DarkTextBox}" IsReadOnly="True" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" FontFamily="{StaticResource FontMono}" FontSize="11"/>
+                    <TextBox x:Name="LogsTextBox" Grid.Row="4" Style="{StaticResource DarkTextBox}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" FontFamily="{StaticResource FontMono}" FontSize="10.8" Padding="11,9"/>
                 </Grid>
             </Grid>
             </Grid>

@@ -573,7 +573,7 @@ Console.WriteLine("\n=== 8. Behavioral Hardening (GeoIP Bounds, Runtime Dir, Orb
         {
             var cidrBytes = new List<byte>();
             cidrBytes.AddRange(EncodeLengthDelim(1, ip));
-            cidrBytes.AddRange(EncodeVarint((2 << 3) | 0));
+            cidrBytes.AddRange(EncodeVarint(2 << 3));
             cidrBytes.AddRange(EncodeVarint(pfx));
             entry.AddRange(EncodeLengthDelim(2, [.. cidrBytes]));
         }
@@ -645,14 +645,16 @@ Console.WriteLine("\n=== 8. Behavioral Hardening (GeoIP Bounds, Runtime Dir, Orb
         Protocol = ProxyProtocol.Vless,
         Host = "cdn.example.com",
         Port = 80,
+#pragma warning disable S2068 // Dummy RFC test UUID, not a credential
         UuidOrPassword = "11111111-1111-1111-1111-111111111111",
+#pragma warning restore S2068
         Network = "ws",
         Security = "none",
         WsPath = "/ws",
         WsHost = ""
     };
     var wsCdnJson = System.Text.Json.Nodes.JsonNode.Parse(XrayConfigBuilder.BuildJson(wsNoHost, VpnRouteMode.GlobalTrueVpn, 20808, resolvedServerIp: "198.51.100.42"))!;
-    var wsHostHeader = wsCdnJson["outbounds"]![0]!["streamSettings"]!["wsSettings"]!["headers"]?["Host"]?.GetValue<string>();
+    var wsHostHeader = wsCdnJson["outbounds"]![0]!["streamSettings"]!["wsSettings"]!["host"]?.GetValue<string>();
     Assert(wsHostHeader == "cdn.example.com",
         "XrayConfigBuilder preserves domain Host header for ws without TLS/host= when dial IP is pinned");
 
@@ -662,7 +664,9 @@ Console.WriteLine("\n=== 8. Behavioral Hardening (GeoIP Bounds, Runtime Dir, Orb
         Protocol = ProxyProtocol.Vless,
         Host = "edge.example.org",
         Port = 80,
+#pragma warning disable S2068 // Dummy RFC test UUID, not a credential
         UuidOrPassword = "11111111-1111-1111-1111-111111111111",
+#pragma warning restore S2068
         Network = "httpupgrade",
         Security = "none",
         WsPath = "/up",
@@ -716,6 +720,27 @@ Console.WriteLine("\n=== 9. Offline ECDSA P-256 Update Signature Verification ==
         "Missing/empty signature rejected");
     Assert(!UpdateChecker.VerifyArtifactSignature("patch", "1.6.3", fakeSha, 2_000_000, sigB64),
         "Signature signed by unauthorized key is rejected by pinned release public key");
+}
+
+Console.WriteLine("\n=== 9b. Auto-Tune Profile & Tun Bounds ===");
+{
+    Assert(TrueVpnEngine.SanitizeMtu(1400, 1360) == 1400, "SanitizeMtu accepts valid 1400");
+    Assert(TrueVpnEngine.SanitizeMtu(500, 1360) == 1360, "SanitizeMtu rejects below-min 500");
+    Assert(TrueVpnEngine.SanitizeMtu(9000, 1360) == 1360, "SanitizeMtu rejects jumbo 9000");
+    Assert(TrueVpnEngine.SanitizeTcpBuffer("4MB", "2MB") == "4MB", "SanitizeTcpBuffer accepts 4MB");
+    Assert(TrueVpnEngine.SanitizeTcpBuffer("999MB", "2MB") == "2MB", "SanitizeTcpBuffer rejects invalid buffer");
+    var tunedProf = TrueVpnEngine.ResolveSessionProfile(false, VpnRouteMode.GlobalTrueVpn, true, 1280, "1MB");
+    Assert(tunedProf.Mtu == 1280 && tunedProf.TcpBufferSize == "1MB" && tunedProf.EnforceFirewallAndKillSwitch,
+        "ResolveSessionProfile honors custom safe MTU/buffer while keeping protection ON");
+    var (safeMtu, safeBuf, safeBlockQ, safeKs) = ConnectionTuner.RecommendProfile(1500, 180, 0, unsafeTurboMode: false);
+    Assert(safeMtu == 1420 && safeBuf == "4MB" && safeBlockQ && safeKs,
+        "ConnectionTuner safe mode picks 1420/4MB/KillSwitch=ON on clean high-RTT path");
+    var (lossyMtu, lossyBuf, _, lossyKs) = ConnectionTuner.RecommendProfile(1460, 220, 40, unsafeTurboMode: false);
+    Assert(lossyMtu == 1280 && lossyBuf == "1MB" && lossyKs,
+        "ConnectionTuner safe mode tightens to 1280/1MB on high packet loss");
+    var (turboMtu, turboBuf, turboBlockQ, turboKs) = ConnectionTuner.RecommendProfile(1500, 80, 0, unsafeTurboMode: true);
+    Assert(turboMtu == 1420 && turboBuf == "4MB" && !turboBlockQ && !turboKs,
+        "ConnectionTuner turbo mode enables 1420/4MB/QUIC ON/KillSwitch=OFF");
 }
 
 Console.WriteLine("\n=== 10. Live Windows Filtering Platform (Native BFE + Firewall) Integration Tests (Runs When Elevated / CI) ===");

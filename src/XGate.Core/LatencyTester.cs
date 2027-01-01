@@ -146,12 +146,20 @@ public static class LatencyTester
         catch { }
     }
 
-    public static async Task BenchmarkAllAsync(IEnumerable<ServerNode> nodes, string? assetDir = null, string? physicalInterfaceAlias = null)
+    public static async Task BenchmarkAllAsync(
+        IEnumerable<ServerNode> nodes,
+        string? assetDir = null,
+        string? physicalInterfaceAlias = null,
+        Action<ServerNode>? onNodeTested = null)
     {
         var list = nodes.ToList();
         if (string.IsNullOrWhiteSpace(assetDir) || !File.Exists(Path.Combine(assetDir, "xray.exe")))
         {
-            await Task.WhenAll(list.Select(async n => n.LatencyMs = (await MeasureTcpAsync(n.Host, n.Port)) ?? -1));
+            await Task.WhenAll(list.Select(async n =>
+            {
+                n.LatencyMs = (await MeasureTcpAsync(n.Host, n.Port)) ?? -1;
+                onNodeTested?.Invoke(n);
+            }));
             return;
         }
 
@@ -162,6 +170,7 @@ public static class LatencyTester
             try
             {
                 n.LatencyMs = (await MeasureRealXrayDelayAsync(n, assetDir, 20910 + (idx % 40), physicalInterfaceAlias)) ?? -1;
+                onNodeTested?.Invoke(n);
             }
             finally
             {

@@ -1,0 +1,217 @@
+<Window x:Class="XGate.App.MiniWidgetWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="XGate Mini"
+        Width="98" Height="98"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        Icon="pack://application:,,,/Assets/xgate.ico"
+        MouseLeftButtonDown="Widget_MouseDown">
+
+    <Window.Resources>
+        <LinearGradientBrush x:Key="MiniTricolourBrush" StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#12B272" Offset="0.00"/>
+            <GradientStop Color="#12B272" Offset="0.31"/>
+            <GradientStop Color="#EAE6DC" Offset="0.39"/>
+            <GradientStop Color="#EAE6DC" Offset="0.61"/>
+            <GradientStop Color="#BC3444" Offset="0.69"/>
+            <GradientStop Color="#BC3444" Offset="1.00"/>
+        </LinearGradientBrush>
+
+        <Storyboard x:Key="MiniHaloSlowStoryboard" RepeatBehavior="Forever">
+            <DoubleAnimation Storyboard.TargetName="MiniShamsaRotate" Storyboard.TargetProperty="Angle"
+                             From="360" To="0" Duration="0:1:0"/>
+            <DoubleAnimation Storyboard.TargetName="MiniAstrolabeRotate" Storyboard.TargetProperty="Angle"
+                             From="0" To="360" Duration="0:1:18"/>
+        </Storyboard>
+
+        <Storyboard x:Key="MiniConnectingStoryboard" RepeatBehavior="Forever">
+            <DoubleAnimation Storyboard.TargetName="MiniShamsaRotate" Storyboard.TargetProperty="Angle"
+                             From="360" To="0" Duration="0:0:6"/>
+            <DoubleAnimation Storyboard.TargetName="MiniAstrolabeRotate" Storyboard.TargetProperty="Angle"
+                             From="0" To="360" Duration="0:0:8"/>
+            <DoubleAnimation Storyboard.TargetName="MiniGlow" Storyboard.TargetProperty="Opacity"
+                             From="0.22" To="0.62" Duration="0:0:1.1" AutoReverse="True">
+                <DoubleAnimation.EasingFunction>
+                    <SineEase EasingMode="EaseInOut"/>
+                </DoubleAnimation.EasingFunction>
+            </DoubleAnimation>
+        </Storyboard>
+
+        <Style x:Key="DarkMenuItem" TargetType="MenuItem">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="#EEECE6"/>
+            <Setter Property="FontFamily" Value="{StaticResource FontUi}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Padding" Value="12,6"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="MenuItem">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="5" Margin="3,1" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter ContentSource="Header" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#232A38"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Foreground" Value="#7A8294"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DarkMenuSeparator" TargetType="Separator">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Separator">
+                        <Border Height="1" Background="#1FFFFFFF" Margin="8,4"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Window.ContextMenu>
+        <ContextMenu>
+            <ContextMenu.Template>
+                <ControlTemplate TargetType="ContextMenu">
+                    <Border Background="#13161E" BorderBrush="#2EFFFFFF" BorderThickness="1" CornerRadius="9" Padding="3,4">
+                        <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                    </Border>
+                </ControlTemplate>
+            </ContextMenu.Template>
+            <MenuItem x:Name="StatusMenuHeader" Header="Disconnected" IsEnabled="False" Style="{StaticResource DarkMenuItem}"/>
+            <Separator Style="{StaticResource DarkMenuSeparator}"/>
+            <MenuItem x:Name="ToggleMenuItem" Header="Connect" Click="Toggle_Click" Style="{StaticResource DarkMenuItem}"/>
+            <MenuItem Header="Sync Subscriptions" Click="Sync_Click" Style="{StaticResource DarkMenuItem}"/>
+            <Separator Style="{StaticResource DarkMenuSeparator}"/>
+            <MenuItem Header="Open Compact Mode" Click="OpenCompact_Click" Style="{StaticResource DarkMenuItem}"/>
+            <MenuItem Header="Open Full Dashboard" Click="OpenFull_Click" Style="{StaticResource DarkMenuItem}"/>
+            <Separator Style="{StaticResource DarkMenuSeparator}"/>
+            <MenuItem Header="Hide to Tray" Click="Hide_Click" Style="{StaticResource DarkMenuItem}"/>
+        </ContextMenu>
+    </Window.ContextMenu>
+
+    <Grid x:Name="WidgetRoot" Width="98" Height="98" Cursor="Hand" Background="#01000000"
+          MouseEnter="WidgetRoot_MouseEnter"
+          MouseLeave="WidgetRoot_MouseLeave"
+          ToolTip="Click to Connect/Disconnect · Drag to move · Hover top corners for Compact/Full">
+        <!-- Soft radial status glow (zero BlurEffect) -->
+        <Ellipse x:Name="MiniGlow" Width="88" Height="88" Opacity="0.14" IsHitTestVisible="False">
+            <Ellipse.Fill>
+                <RadialGradientBrush Center="0.5,0.5" RadiusX="0.5" RadiusY="0.5">
+                    <GradientStop x:Name="MiniGlowColor" Color="#10B981" Offset="0.25"/>
+                    <GradientStop Color="#00000000" Offset="1.0"/>
+                </RadialGradientBrush>
+            </Ellipse.Fill>
+        </Ellipse>
+
+        <!-- Slow low-opacity outer Persian astrolabe ring (visible when connected/connecting) -->
+        <Image x:Name="MiniAstrolabe"
+               Source="pack://application:,,,/Assets/orb-astrolabe-outer.png"
+               Width="90" Height="90"
+               Opacity="0"
+               IsHitTestVisible="False"
+               RenderTransformOrigin="0.5,0.5"
+               RenderOptions.BitmapScalingMode="HighQuality">
+            <Image.CacheMode>
+                <BitmapCache RenderAtScale="1"/>
+            </Image.CacheMode>
+            <Image.RenderTransform>
+                <RotateTransform x:Name="MiniAstrolabeRotate" Angle="0"/>
+            </Image.RenderTransform>
+        </Image>
+
+        <!-- Slow low-opacity Persian Shamsa halo (visible when connected/connecting) -->
+        <Image x:Name="MiniShamsa"
+               Source="pack://application:,,,/Assets/orb-shamsa-rosette.png"
+               Width="82" Height="82"
+               Opacity="0"
+               IsHitTestVisible="False"
+               RenderTransformOrigin="0.5,0.5"
+               RenderOptions.BitmapScalingMode="HighQuality">
+            <Image.CacheMode>
+                <BitmapCache RenderAtScale="1"/>
+            </Image.CacheMode>
+            <Image.RenderTransform>
+                <RotateTransform x:Name="MiniShamsaRotate" Angle="0"/>
+            </Image.RenderTransform>
+        </Image>
+
+        <!-- Main brushed obsidian floating orb with Iran tricolour bezel -->
+        <Ellipse x:Name="MiniOuterRing" Width="56" Height="56" Stroke="{StaticResource MiniTricolourBrush}" StrokeThickness="2.2" Opacity="0.82">
+            <Ellipse.Fill>
+                <RadialGradientBrush Center="0.35,0.3" RadiusX="0.85" RadiusY="0.85">
+                    <GradientStop Color="#202634" Offset="0"/>
+                    <GradientStop Color="#0F1219" Offset="1"/>
+                </RadialGradientBrush>
+            </Ellipse.Fill>
+        </Ellipse>
+
+        <!-- Crisp power glyph -->
+        <Path x:Name="MiniPowerIcon"
+              Data="M 12 2 V 11 M 17.6 5.6 A 8 8 0 1 1 6.4 5.6"
+              Width="21" Height="21" Stretch="Uniform"
+              Stroke="#EEECE6" StrokeThickness="2.2"
+              StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+              HorizontalAlignment="Center" VerticalAlignment="Center"
+              IsHitTestVisible="False"/>
+
+        <!-- Tiny state dot at bottom-right of bezel -->
+        <Ellipse x:Name="MiniStateDot" Width="10" Height="10" Fill="#646A78" Stroke="#0B0D12" StrokeThickness="1.8"
+                 HorizontalAlignment="Center" VerticalAlignment="Center" Margin="34,34,0,0" IsHitTestVisible="False"/>
+
+        <!-- Hover-only micro restore buttons (zero clutter at rest, instant 1-click return!) -->
+        <Grid x:Name="HoverBar" Opacity="0" VerticalAlignment="Top" Margin="4,3,4,0">
+            <Button x:Name="HoverCompactBtn" Width="21" Height="21" HorizontalAlignment="Left"
+                    Click="OpenCompact_Click" ToolTip="Open Compact Mode" Cursor="Hand"
+                    PreviewMouseLeftButtonDown="HoverBtn_PreviewDown">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="#D8131722" BorderBrush="#48FFFFFF" BorderThickness="1" CornerRadius="10.5">
+                            <Path Data="M 1 5 H 7 M 1 2 H 7" Stroke="#EEECE6" StrokeThickness="1.3"
+                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                  Width="8" Height="7" Stretch="Uniform"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#EE1D2738"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#AA10A86E"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Button.Template>
+            </Button>
+
+            <Button x:Name="HoverFullBtn" Width="21" Height="21" HorizontalAlignment="Right"
+                    Click="OpenFull_Click" ToolTip="Open Full Dashboard" Cursor="Hand"
+                    PreviewMouseLeftButtonDown="HoverBtn_PreviewDown">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="#D8131722" BorderBrush="#48FFFFFF" BorderThickness="1" CornerRadius="10.5">
+                            <Path Data="M 1 4 V 1 H 4 M 7 4 V 7 H 4 M 1 1 L 7 7" Stroke="#EEECE6" StrokeThickness="1.2"
+                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                  Width="8" Height="8" Stretch="Uniform"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#EE1D2738"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#AA10A86E"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Button.Template>
+            </Button>
+        </Grid>
+    </Grid>
+</Window>

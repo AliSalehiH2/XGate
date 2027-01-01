@@ -19,7 +19,7 @@ public partial class App : System.Windows.Application
         _singleInstanceMutex = new Mutex(true, @"Global\XGate-Windows-SingleInstance", out bool isNew);
         if (!isNew)
         {
-            System.Windows.MessageBox.Show("XGate is already running (check the system tray).", "XGate", MessageBoxButton.OK, MessageBoxImage.Information);
+            DarkDialog.Show("XGate is already running (check the system tray).", "XGate", MessageBoxButton.OK, MessageBoxImage.Information);
             Shutdown(0);
             return;
         }

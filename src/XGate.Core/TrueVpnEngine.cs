@@ -57,6 +57,8 @@ public sealed class TrueVpnEngine : IDisposable
     public bool KillSwitchEnabled { get; set; } = true;
     public bool BlockQuic { get; set; } = true;
     public bool TurboFastMode { get; set; }
+    public int? CustomTunMtu { get; set; }
+    public string? CustomTcpBufferSize { get; set; }
     public bool IsActiveSessionTurbo { get; private set; }
     public bool IsKillSwitchActive => _killSwitchActive;
     public WfpLockStatus LastWfpStatus { get; private set; } = WfpLockStatus.Inactive;
@@ -117,16 +119,24 @@ public sealed class TrueVpnEngine : IDisposable
     /// Opt-in Turbo Fast Mode (ignored in StrictAntiLeak) prioritizes instant connect/switch and raw speed
     /// by skipping WFP Kill Switch, IPv6/Strict firewall spawns, proxy backup/cleanup, and blocking exit probes.
     /// </summary>
+    public static int SanitizeMtu(int? candidate, int fallback) =>
+        candidate is >= 1280 and <= 1500 ? candidate.Value : fallback;
+
+    public static string SanitizeTcpBuffer(string? candidate, string fallback) =>
+        candidate is "1MB" or "2MB" or "4MB" ? candidate : fallback;
+
     public static (int Mtu, string TcpBufferSize, bool BlockQuic, bool EnforceFirewallAndKillSwitch, bool EnforceCleanNetwork, bool BlockingExitProbe) ResolveSessionProfile(
         bool turboFastMode,
         VpnRouteMode routeMode,
-        bool blockQuic)
+        bool blockQuic,
+        int? customMtu = null,
+        string? customTcpBufferSize = null)
     {
         if (turboFastMode && routeMode != VpnRouteMode.StrictAntiLeak)
         {
             return (
-                Mtu: TurboTunMtu,
-                TcpBufferSize: TurboTunTcpBufferSize,
+                Mtu: SanitizeMtu(customMtu, TurboTunMtu),
+                TcpBufferSize: SanitizeTcpBuffer(customTcpBufferSize, TurboTunTcpBufferSize),
                 BlockQuic: false,
                 EnforceFirewallAndKillSwitch: false,
                 EnforceCleanNetwork: false,
@@ -134,8 +144,8 @@ public sealed class TrueVpnEngine : IDisposable
         }
 
         return (
-            Mtu: TunMtu,
-            TcpBufferSize: TunTcpBufferSize,
+            Mtu: SanitizeMtu(customMtu, TunMtu),
+            TcpBufferSize: SanitizeTcpBuffer(customTcpBufferSize, TunTcpBufferSize),
             BlockQuic: routeMode == VpnRouteMode.StrictAntiLeak || blockQuic,
             EnforceFirewallAndKillSwitch: true,
             EnforceCleanNetwork: true,
@@ -267,7 +277,7 @@ public sealed class TrueVpnEngine : IDisposable
             }
 
             return (false, (string?)null);
-        });
+        }, CancellationToken.None);
     }
 
     private void SetEngineState(EngineState newState, string statusNote)
@@ -296,11 +306,11 @@ public sealed class TrueVpnEngine : IDisposable
         bool enforceCleanNetwork = true,
         IEnumerable<string>? extraAllowedHosts = null)
     {
-        await _opLock.WaitAsync();
+        await _opLock.WaitAsync(CancellationToken.None);
         try
         {
             // Seamless server/mode switch: keep Kill Switch, IPv6 block, and Strict backup intact during switch when Kill Switch is enabled!
-            var profile = ResolveSessionProfile(TurboFastMode, routeMode, BlockQuic);
+            var profile = ResolveSessionProfile(TurboFastMode, routeMode, BlockQuic, CustomTunMtu, CustomTcpBufferSize);
             bool switchingProtected = profile.EnforceFirewallAndKillSwitch && (IsConnected || _killSwitchActive) && routeMode != VpnRouteMode.BypassIran && KillSwitchEnabled;
             bool preserveStrictAcrossSwitch = switchingProtected && routeMode == VpnRouteMode.StrictAntiLeak;
             await ConnectCoreAsync(
@@ -345,7 +355,7 @@ public sealed class TrueVpnEngine : IDisposable
                 preResolvedIps = [.. _activeAllowedServerIps];
             }
 
-            var profile = ResolveSessionProfile(TurboFastMode, routeMode, BlockQuic);
+            var profile = ResolveSessionProfile(TurboFastMode, routeMode, BlockQuic, CustomTunMtu, CustomTcpBufferSize);
             bool isTurbo = !profile.EnforceFirewallAndKillSwitch;
 
             bool keepProtectionNow = !isTurbo && keepKillSwitchOnFailure && routeMode != VpnRouteMode.BypassIran;
@@ -393,7 +403,7 @@ public sealed class TrueVpnEngine : IDisposable
                 : _dataDir;
             var cfgPath = Path.Combine(runtimeDir, "active-xray.json");
             _activeConfigPath = cfgPath;
-            await File.WriteAllTextAsync(cfgPath, cfgJson);
+            await File.WriteAllTextAsync(cfgPath, cfgJson, CancellationToken.None);
 
             var geoDir = GeoDataManager.ResolveActiveGeoDir(_assetDir);
             if (!isTurbo)
@@ -409,8 +419,8 @@ public sealed class TrueVpnEngine : IDisposable
                 WindowsNetworkCleaner.StripProxyVars(testPsi.Environment);
                 testPsi.Environment["XRAY_LOCATION_ASSET"] = geoDir;
                 using var tp = Process.Start(testPsi)!;
-                var err = await tp.StandardError.ReadToEndAsync();
-                await tp.WaitForExitAsync();
+                var err = await tp.StandardError.ReadToEndAsync(CancellationToken.None);
+                await tp.WaitForExitAsync(CancellationToken.None);
                 if (tp.ExitCode != 0)
                     throw new InvalidOperationException("Xray config validation failed: " + err.Trim());
             }
@@ -447,7 +457,7 @@ public sealed class TrueVpnEngine : IDisposable
             bool xrayReady = await WaitForLocalTcpAsync(XrayConfigBuilder.LocalSocksPort, _xrayProc, TimeSpan.FromSeconds(10));
             if (!xrayReady)
             {
-                var detail = xrayErrors.Count > 0 ? " Details: " + string.Join(" | ", xrayErrors.ToArray()) : "";
+                var detail = !xrayErrors.IsEmpty ? " Details: " + string.Join(" | ", xrayErrors.ToArray()) : "";
                 var exitMsg = _xrayProc.HasExited ? $"exited with code {_xrayProc.ExitCode}" : "did not bind SOCKS5 port";
                 throw new InvalidOperationException($"Xray-core failed to start ({exitMsg}).{detail}");
             }
@@ -485,16 +495,16 @@ public sealed class TrueVpnEngine : IDisposable
             int tunIfIdx = await WaitForTunInterfaceIndexAsync(_tunProc, TimeSpan.FromSeconds(7));
             if (tunIfIdx <= 0)
             {
-                var detail = tunErrors.Count > 0 ? " Details: " + string.Join(" | ", tunErrors.Take(2)) : "";
+                var detail = !tunErrors.IsEmpty ? " Details: " + string.Join(" | ", tunErrors.Take(2)) : "";
                 throw new InvalidOperationException($"Wintun adapter '{TunInterfaceName}' did not initialize.{detail}");
             }
 
             // 7. Configure IP, DNS, metric=1, host /32 bypass, split default routes, IPv6 leak block & Kill Switch
-            await Task.Delay(isTurbo ? 120 : 250);
+            await Task.Delay(isTurbo ? 120 : 250, CancellationToken.None);
             var (ipRc, ipOut) = await RunCmdAsync("netsh.exe", $"interface ip set address name=\"{TunInterfaceName}\" static {TunLocalIp} {TunMask}");
             if (ipRc != 0 && !ipOut.Contains("already", StringComparison.OrdinalIgnoreCase))
             {
-                await Task.Delay(450);
+                await Task.Delay(450, CancellationToken.None);
                 await RunCmdCheckedAsync("netsh.exe", $"interface ip set address name=\"{TunInterfaceName}\" static {TunLocalIp} {TunMask}");
             }
             await RunCmdAsync("netsh.exe", $"interface ip set dns name=\"{TunInterfaceName}\" static 1.1.1.1 validate=no");
@@ -601,7 +611,7 @@ public sealed class TrueVpnEngine : IDisposable
                         }
                     }
                     catch { }
-                });
+                }, CancellationToken.None);
                 return;
             }
 
@@ -643,7 +653,7 @@ public sealed class TrueVpnEngine : IDisposable
 
     public async Task<bool> DisconnectAsync()
     {
-        await _opLock.WaitAsync();
+        await _opLock.WaitAsync(CancellationToken.None);
         try
         {
             var (finalState, ksStillActive, warning) = DisconnectInternal(stopWatchdog: true, releaseKillSwitch: true, restoreBackup: true);
@@ -771,7 +781,7 @@ public sealed class TrueVpnEngine : IDisposable
                     if (ct.IsCancellationRequested) break;
 
                     // All 5 attempts failed: tear down dead tunnel, KEEP Kill Switch & Strict locks armed if active so nothing leaks!
-                    await _opLock.WaitAsync();
+                    await _opLock.WaitAsync(CancellationToken.None);
                     try
                     {
                         DisconnectInternal(

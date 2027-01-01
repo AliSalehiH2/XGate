@@ -597,13 +597,37 @@ public static class WindowsNetworkCleaner
     // ==================== IPv6 Leak Block (All Modes) ====================
 
     /// <summary>
+    private const string NonTunLocalIpv4Com =
+        "1.0.0.0-126.255.255.255,128.0.0.0-198.18.0.0,198.18.0.2-223.255.255.255";
+    private const int NetFwRuleDirOut = 2;
+    private const int NetFwActionBlock = 0;
+    private const int NetFwIpProtocolTcp = 6;
+    private const int NetFwIpProtocolUdp = 17;
+    private const int NetFwIpProtocolAny = 256;
+    private const int NetFwProfile2All = 0x7FFFFFFF;
+
+    /// <summary>
     /// Blocks outbound global IPv6 unicast traffic (2000::/3) via Windows Firewall while the IPv4 Wintun
     /// tunnel is active — prevents IPv6 leaks in Global, Bypass IR, and Strict modes without mutating adapter bindings.
-    /// Updates atomically in-place if the rule already exists (zero delete-then-recreate gap).
+    /// Uses in-process HNetCfg.FwPolicy2 COM (~20ms) with in-place update (zero delete-then-recreate gap).
     /// </summary>
     public static bool EnableIpv6LeakBlock(Action<string>? log = null)
     {
         if (!IsAdministrator()) return false;
+        if (TryUpsertFirewallRuleCom(
+            ruleName: Ipv6BlockFwRule,
+            description: "XGate IPv6 Leak Block (blocks outbound 2000::/3 while IPv4 tunnel is active)",
+            protocol: NetFwIpProtocolAny,
+            remotePorts: null,
+            localAddresses: null,
+            remoteAddresses: "2000::/3",
+            out var comErr))
+        {
+            log?.Invoke("[IPv6] Enabled outbound IPv6 leak-block firewall rule (2000::/3) via native COM.");
+            return true;
+        }
+
+        // Safe fallback to PowerShell cmdlet if COM is unavailable on a restricted host.
         string ps =
             $"$ErrorActionPreference='Stop'; " +
             $"$r = Get-NetFirewallRule -Name '{Ipv6BlockFwRule}' -ErrorAction SilentlyContinue; " +
@@ -616,17 +640,20 @@ public static class WindowsNetworkCleaner
             log?.Invoke("[IPv6] Enabled outbound IPv6 leak-block firewall rule (2000::/3) for active IPv4 tunnel.");
             return true;
         }
-        log?.Invoke($"[IPv6] Warning: failed to add IPv6 leak-block rule (rc={rc}): {output}");
+        log?.Invoke($"[IPv6] Warning: failed to add IPv6 leak-block rule (com={comErr}; ps rc={rc}): {output}");
         return false;
     }
 
     public static void RemoveIpv6LeakBlock()
     {
         if (!IsAdministrator()) return;
-        RunHiddenSync("powershell.exe",
-            $"-NoProfile -NonInteractive -Command \"Get-NetFirewallRule -Name '{Ipv6BlockFwRule}' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue\"",
-            timeoutMs: 6000);
-        // Also clean any legacy netsh-named rule just in case
+        if (!TryRemoveFirewallRulesCom([Ipv6BlockFwRule, "XGate IPv6 Leak Block"], [], out _))
+        {
+            RunHiddenSync("powershell.exe",
+                $"-NoProfile -NonInteractive -Command \"Get-NetFirewallRule -Name '{Ipv6BlockFwRule}' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue\"",
+                timeoutMs: 6000);
+        }
+        // Clean legacy netsh-named rule if present (fast, <200ms)
         RunHiddenSync("netsh.exe", $"advfirewall firewall delete rule name=\"{Ipv6BlockFwRule}\"");
     }
 
@@ -696,19 +723,204 @@ public static class WindowsNetworkCleaner
 
         var wfp = WfpKillSwitch.QueryStatus();
 
-        string ps =
-            $"$ErrorActionPreference='Stop'; " +
-            $"$names = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.Enabled -eq 'True' -and ($_.Name -like 'XGate-*' -or $_.DisplayName -eq '{Ipv6BlockFwRule}') }} | ForEach-Object {{ $_.Name }}); " +
-            $"$names -join ','";
-        var (rc, output) = RunHiddenSyncWithResult("powershell.exe", $"-NoProfile -NonInteractive -Command \"{ps}\"", timeoutMs: 7000);
-        if (rc != 0)
-            return new ProtectionLockState(wfp.Status, false, false, false, hasBackup, FirewallQuerySucceeded: false, WfpQueryError: wfp.Error, FirewallQueryError: $"Get-NetFirewallRule exited rc={rc}: {output}");
+        // Fast in-process Windows Firewall COM enumeration (~170ms vs ~2800ms spawning powershell Get-NetFirewallRule).
+        if (!TryQueryXGateFirewallRulesCom(out var tokens, out var comError))
+            return new ProtectionLockState(wfp.Status, false, false, false, hasBackup, FirewallQuerySucceeded: false, WfpQueryError: wfp.Error, FirewallQueryError: comError);
 
-        var tokens = output.Split([',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         bool legacyKs = tokens.Any(t => t.Equals($"{KillSwitchFwPrefix}Block-Out", StringComparison.OrdinalIgnoreCase));
         bool v6 = tokens.Any(t => t.Equals(Ipv6BlockFwRule, StringComparison.OrdinalIgnoreCase));
         bool strict = tokens.Any(t => t.StartsWith(StrictFwPrefix, StringComparison.OrdinalIgnoreCase));
         return new ProtectionLockState(wfp.Status, legacyKs, v6, strict, hasBackup, FirewallQuerySucceeded: true, WfpQueryError: wfp.Error, FirewallQueryError: null);
+    }
+
+    private static bool TryQueryXGateFirewallRulesCom(out List<string> ruleNames, out string? error)
+    {
+        ruleNames = [];
+        error = null;
+        object? fwPolicy = null;
+        object? rulesObj = null;
+        try
+        {
+            var policyType = Type.GetTypeFromProgID("HNetCfg.FwPolicy2")
+                ?? throw new InvalidOperationException("HNetCfg.FwPolicy2 COM class unavailable.");
+            fwPolicy = Activator.CreateInstance(policyType)
+                ?? throw new InvalidOperationException("Failed to instantiate HNetCfg.FwPolicy2.");
+            dynamic dynPolicy = fwPolicy;
+            rulesObj = dynPolicy.Rules;
+            foreach (dynamic rule in (System.Collections.IEnumerable)rulesObj)
+            {
+                try
+                {
+                    if (!(bool)rule.Enabled) continue;
+                    string name = rule.Name as string ?? "";
+                    if (name.StartsWith("XGate-", StringComparison.OrdinalIgnoreCase) ||
+                        name.Equals("XGate IPv6 Leak Block", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ruleNames.Add(name.Equals("XGate IPv6 Leak Block", StringComparison.OrdinalIgnoreCase) ? Ipv6BlockFwRule : name);
+                    }
+                }
+                finally
+                {
+                    if (rule != null && Marshal.IsComObject(rule))
+                        Marshal.ReleaseComObject(rule);
+                }
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = $"HNetCfg.FwPolicy2 query failed: {ex.Message}";
+            return false;
+        }
+        finally
+        {
+            if (rulesObj != null && Marshal.IsComObject(rulesObj))
+                Marshal.ReleaseComObject(rulesObj);
+            if (fwPolicy != null && Marshal.IsComObject(fwPolicy))
+                Marshal.ReleaseComObject(fwPolicy);
+        }
+    }
+
+    private static bool TryUpsertFirewallRuleCom(
+        string ruleName,
+        string description,
+        int protocol,
+        string? remotePorts,
+        string? localAddresses,
+        string? remoteAddresses,
+        out string? error)
+    {
+        error = null;
+        object? fwPolicy = null;
+        object? rulesObj = null;
+        object? ruleObj = null;
+        bool exists = false;
+        try
+        {
+            var policyType = Type.GetTypeFromProgID("HNetCfg.FwPolicy2")
+                ?? throw new InvalidOperationException("HNetCfg.FwPolicy2 COM class unavailable.");
+            fwPolicy = Activator.CreateInstance(policyType)
+                ?? throw new InvalidOperationException("Failed to instantiate HNetCfg.FwPolicy2.");
+            dynamic dynPolicy = fwPolicy;
+            rulesObj = dynPolicy.Rules;
+            dynamic dynRules = rulesObj;
+
+            try
+            {
+                ruleObj = dynRules.Item(ruleName);
+                exists = ruleObj != null;
+            }
+            catch (COMException)
+            {
+                exists = false;
+            }
+
+            if (!exists)
+            {
+                var ruleType = Type.GetTypeFromProgID("HNetCfg.FWRule")
+                    ?? throw new InvalidOperationException("HNetCfg.FWRule COM class unavailable.");
+                ruleObj = Activator.CreateInstance(ruleType)
+                    ?? throw new InvalidOperationException("Failed to instantiate HNetCfg.FWRule.");
+            }
+
+            dynamic r = ruleObj!;
+            r.Name = ruleName;
+            r.Description = description;
+            r.Grouping = "XGate";
+            r.Direction = NetFwRuleDirOut;
+            r.Action = NetFwActionBlock;
+            r.Protocol = protocol;
+            if (!string.IsNullOrWhiteSpace(remotePorts)) r.RemotePorts = remotePorts;
+            if (!string.IsNullOrWhiteSpace(localAddresses)) r.LocalAddresses = localAddresses;
+            if (!string.IsNullOrWhiteSpace(remoteAddresses)) r.RemoteAddresses = remoteAddresses;
+            r.Profiles = NetFwProfile2All;
+            r.Enabled = true;
+
+            if (!exists)
+                dynRules.Add(ruleObj);
+
+            // Read back enabled state to confirm BFE committed the rule.
+            object? verifyObj = dynRules.Item(ruleName);
+            try
+            {
+                if (verifyObj == null || !(bool)((dynamic)verifyObj).Enabled)
+                    throw new InvalidOperationException($"Rule '{ruleName}' did not read back as Enabled.");
+            }
+            finally
+            {
+                if (verifyObj != null && !ReferenceEquals(verifyObj, ruleObj) && Marshal.IsComObject(verifyObj))
+                    Marshal.ReleaseComObject(verifyObj);
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+        finally
+        {
+            if (ruleObj != null && Marshal.IsComObject(ruleObj))
+                Marshal.ReleaseComObject(ruleObj);
+            if (rulesObj != null && Marshal.IsComObject(rulesObj))
+                Marshal.ReleaseComObject(rulesObj);
+            if (fwPolicy != null && Marshal.IsComObject(fwPolicy))
+                Marshal.ReleaseComObject(fwPolicy);
+        }
+    }
+
+    private static bool TryRemoveFirewallRulesCom(string[] exactNames, string[] prefixes, out string? error)
+    {
+        error = null;
+        object? fwPolicy = null;
+        object? rulesObj = null;
+        try
+        {
+            var policyType = Type.GetTypeFromProgID("HNetCfg.FwPolicy2")
+                ?? throw new InvalidOperationException("HNetCfg.FwPolicy2 COM class unavailable.");
+            fwPolicy = Activator.CreateInstance(policyType)
+                ?? throw new InvalidOperationException("Failed to instantiate HNetCfg.FwPolicy2.");
+            dynamic dynPolicy = fwPolicy;
+            rulesObj = dynPolicy.Rules;
+            dynamic dynRules = rulesObj;
+
+            var toRemove = new List<string>();
+            foreach (dynamic rule in (System.Collections.IEnumerable)rulesObj)
+            {
+                try
+                {
+                    string name = rule.Name as string ?? "";
+                    if (exactNames.Any(e => name.Equals(e, StringComparison.OrdinalIgnoreCase)) ||
+                        prefixes.Any(p => name.StartsWith(p, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        toRemove.Add(name);
+                    }
+                }
+                finally
+                {
+                    if (rule != null && Marshal.IsComObject(rule))
+                        Marshal.ReleaseComObject(rule);
+                }
+            }
+
+            foreach (var name in toRemove.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                try { dynRules.Remove(name); } catch (COMException) { }
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+        finally
+        {
+            if (rulesObj != null && Marshal.IsComObject(rulesObj))
+                Marshal.ReleaseComObject(rulesObj);
+            if (fwPolicy != null && Marshal.IsComObject(fwPolicy))
+                Marshal.ReleaseComObject(fwPolicy);
+        }
     }
 
     /// <summary>
@@ -719,9 +931,12 @@ public static class WindowsNetworkCleaner
     {
         if (!IsAdministrator()) return false;
         bool wfpRemoved = WfpKillSwitch.Remove(log);
-        RunHiddenSync("powershell.exe",
-            $"-NoProfile -NonInteractive -Command \"Get-NetFirewallRule -Name '{KillSwitchFwPrefix}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue\"",
-            timeoutMs: 6000);
+        if (!TryRemoveFirewallRulesCom(["XGate Kill Switch Outbound Block"], [KillSwitchFwPrefix], out _))
+        {
+            RunHiddenSync("powershell.exe",
+                $"-NoProfile -NonInteractive -Command \"Get-NetFirewallRule -Name '{KillSwitchFwPrefix}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue\"",
+                timeoutMs: 6000);
+        }
         return wfpRemoved;
     }
 
@@ -833,12 +1048,21 @@ public static class WindowsNetworkCleaner
     public static bool ApplyStrictFirewallRules(string? physicalAlias = null, bool disableIpv6OnAlias = false, Action<string>? log = null)
     {
         if (!IsAdministrator()) return false;
-        var nicCmd = disableIpv6OnAlias && !string.IsNullOrWhiteSpace(physicalAlias)
-            ? $"Disable-NetAdapterBinding -Name '{physicalAlias.Replace("'", "''")}' -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue; "
-            : "";
+        if (disableIpv6OnAlias && !string.IsNullOrWhiteSpace(physicalAlias))
+        {
+            var esc = physicalAlias.Replace("'", "''");
+            RunHiddenSync("powershell.exe", $"-NoProfile -NonInteractive -Command \"Disable-NetAdapterBinding -Name '{esc}' -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue\"", timeoutMs: 8000);
+        }
 
+        bool okUdpDns = TryUpsertFirewallRuleCom($"{StrictFwPrefix}DNS-UDP", "XGate Strict DNS UDP Block", NetFwIpProtocolUdp, "53,5353,5355", NonTunLocalIpv4Com, null, out var err1);
+        bool okTcpDns = TryUpsertFirewallRuleCom($"{StrictFwPrefix}DNS-TCP", "XGate Strict DNS/DoT TCP Block", NetFwIpProtocolTcp, "53,853", NonTunLocalIpv4Com, null, out var err2);
+        bool okStun = TryUpsertFirewallRuleCom($"{StrictFwPrefix}STUN-UDP", "XGate Strict WebRTC STUN Block", NetFwIpProtocolUdp, "3478,3479,5349,19302-19309", NonTunLocalIpv4Com, null, out var err3);
+        if (okUdpDns && okTcpDns && okStun)
+            return true;
+
+        // Safe fallback to PowerShell cmdlet if any COM rule failed.
         string ps =
-            $"$ErrorActionPreference='Stop'; {nicCmd}" +
+            $"$ErrorActionPreference='Stop'; " +
             $"function Set-OrNewRule($n,$d,$proto,$ports) {{ " +
             $"  if (Get-NetFirewallRule -Name $n -ErrorAction SilentlyContinue) {{ " +
             $"    Set-NetFirewallRule -Name $n -Enabled True -Direction Outbound -Action Block -Protocol $proto -RemotePort $ports -LocalAddress {NonTunLocalIpv4Expr} -Profile Any | Out-Null " +
@@ -853,7 +1077,7 @@ public static class WindowsNetworkCleaner
         var (rc, output) = RunHiddenSyncWithResult("powershell.exe", $"-NoProfile -NonInteractive -Command \"{ps}\"", timeoutMs: 10000);
         if (rc != 0)
         {
-            log?.Invoke($"[Strict] WARNING: failed to apply Strict firewall rules (rc={rc}): {output}");
+            log?.Invoke($"[Strict] WARNING: failed to apply Strict firewall rules (com={err1 ?? err2 ?? err3}; ps rc={rc}): {output}");
             return false;
         }
         return true;
@@ -897,9 +1121,15 @@ public static class WindowsNetworkCleaner
         if (!IsAdministrator()) return;
         try
         {
-            RunHiddenSync("powershell.exe",
-                $"-NoProfile -NonInteractive -Command \"Get-NetFirewallRule -Name '{StrictFwPrefix}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue\"",
-                timeoutMs: 6000);
+            if (!TryRemoveFirewallRulesCom(
+                ["XGate Strict DNS UDP Block", "XGate Strict DNS/DoT TCP Block", "XGate Strict WebRTC STUN Block"],
+                [StrictFwPrefix],
+                out _))
+            {
+                RunHiddenSync("powershell.exe",
+                    $"-NoProfile -NonInteractive -Command \"Get-NetFirewallRule -Name '{StrictFwPrefix}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue\"",
+                    timeoutMs: 6000);
+            }
         }
         catch { }
     }

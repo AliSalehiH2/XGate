@@ -176,11 +176,11 @@ public sealed class DiagnosticReport
         var v = ComputeVerdict(isConnected);
         var safeExit = isConnected ? (exitIp ?? "-") : "[redacted while disconnected]";
         var sb = new StringBuilder();
-        sb.AppendLine($"XGate Windows v{appVersion} — Report ({RunAt:yyyy-MM-dd HH:mm})");
-        sb.AppendLine($"VERDICT [{v.BadgeEn}]: {v.TitleEn}");
-        sb.AppendLine($"نتیجه: {v.TitleFa}");
-        sb.AppendLine($"State: {(isConnected ? "Connected" : "Disconnected")} | Node: {activeNodeName ?? "-"} | Exit: {safeExit}");
-        sb.AppendLine($"Score: {PassCount} OK, {WarnCount} Warn, {FailCount} Fail");
+        sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"XGate Windows v{appVersion} — Report ({RunAt:yyyy-MM-dd HH:mm})");
+        sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"VERDICT [{v.BadgeEn}]: {v.TitleEn}");
+        sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"نتیجه: {v.TitleFa}");
+        sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"State: {(isConnected ? "Connected" : "Disconnected")} | Node: {activeNodeName ?? "-"} | Exit: {safeExit}");
+        sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"Score: {PassCount} OK, {WarnCount} Warn, {FailCount} Fail");
         var problems = Items.Where(i => i.Severity != DiagnosticSeverity.Pass).ToList();
         if (problems.Count > 0)
         {
@@ -188,7 +188,7 @@ public sealed class DiagnosticReport
             foreach (var it in problems)
             {
                 var detail = isConnected ? it.Detail : RedactSensitiveIps(it.Detail);
-                sb.AppendLine($"[{it.BadgeText}] {it.Title}: {detail}");
+                sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"[{it.BadgeText}] {it.Title}: {detail}");
             }
         }
         else
@@ -600,8 +600,8 @@ public static class NetworkDoctor
                     .Select(d => d.ToString())
                     .ToList();
                 var suspicious = dnsList.Where(d =>
-                    d.StartsWith("127.") || d.StartsWith("198.18.") || d.StartsWith("198.19.") ||
-                    d.StartsWith("172.19.") || d.StartsWith("172.29.")).ToList();
+                    d.StartsWith("127.", StringComparison.Ordinal) || d.StartsWith("198.18.", StringComparison.Ordinal) || d.StartsWith("198.19.", StringComparison.Ordinal) ||
+                    d.StartsWith("172.19.", StringComparison.Ordinal) || d.StartsWith("172.29.", StringComparison.Ordinal)).ToList();
                 if (suspicious.Count > 0)
                 {
                     badDnsAlias = uplink.Alias;
@@ -1041,8 +1041,8 @@ public static class NetworkDoctor
             string? ip = null, loc = null;
             foreach (var line in trace.Split('\n'))
             {
-                if (line.StartsWith("ip=")) ip = line[3..].Trim();
-                if (line.StartsWith("loc=")) loc = line[4..].Trim();
+                if (line.StartsWith("ip=", StringComparison.Ordinal)) ip = line[3..].Trim();
+                if (line.StartsWith("loc=", StringComparison.Ordinal)) loc = line[4..].Trim();
             }
 
             if (string.IsNullOrEmpty(ip))
@@ -1393,7 +1393,7 @@ public static class NetworkDoctor
         {
             using var k = Registry.LocalMachine.OpenSubKey(subKey);
             var v = k?.GetValue(valueName);
-            return v != null ? Convert.ToInt32(v) : null;
+            return v != null ? Convert.ToInt32(v, System.Globalization.CultureInfo.InvariantCulture) : null;
         }
         catch { return null; }
     }

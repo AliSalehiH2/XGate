@@ -22,4 +22,5 @@ state.json
 *.snk
 *.key
 *.pem
+.sonarqube/
 *.bak

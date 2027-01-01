@@ -206,6 +206,9 @@ public static class GeoDataManager
         }
     }
 
+    private const long MaxShaBytes = 64 * 1024;
+    private const long MaxGeoFileBytes = 50 * 1024 * 1024;
+
     private static async Task<string> DownloadAndVerifyAsync(
         HttpClient http,
         string dataUrl,
@@ -214,18 +217,24 @@ public static class GeoDataManager
         long minBytes,
         CancellationToken ct)
     {
-        var shaText = (await http.GetStringAsync(shaUrl, ct)).Trim();
+        using var shaResp = await CoreHttp.SendWithValidatedRedirectsAsync(http, new Uri(shaUrl), ct: ct);
+        shaResp.EnsureSuccessStatusCode();
+        var shaText = (await CoreHttp.ReadBoundedStringAsync(shaResp.Content, MaxShaBytes, ct)).Trim();
         var expectedSha = shaText.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.ToLowerInvariant() ?? "";
         if (expectedSha.Length != 64 || !expectedSha.All(Uri.IsHexDigit))
             throw new InvalidDataException($"Invalid SHA-256 manifest from {shaUrl}");
 
-        using var resp = await http.GetAsync(dataUrl, HttpCompletionOption.ResponseHeadersRead, ct);
+        using var resp = await CoreHttp.SendWithValidatedRedirectsAsync(http, new Uri(dataUrl), ct: ct);
         resp.EnsureSuccessStatusCode();
 
-        await using (var src = await resp.Content.ReadAsStreamAsync(ct))
-        await using (var dst = File.Create(dstTmp))
+        try
         {
-            await src.CopyToAsync(dst, ct);
+            await CoreHttp.CopyToFileBoundedAsync(resp.Content, dstTmp, MaxGeoFileBytes, ct: ct);
+        }
+        catch
+        {
+            SafeDelete(dstTmp);
+            throw;
         }
 
         if (new FileInfo(dstTmp).Length < minBytes)
@@ -240,7 +249,7 @@ public static class GeoDataManager
     }
 
     private static HttpClient CreateDirectHttp(TimeSpan timeout) =>
-        CoreHttp.CreateDirectClient(timeout, "XGate-Windows", UpdateChecker.CurrentVersion, allowAutoRedirect: true);
+        CoreHttp.CreateDirectClient(timeout, "XGate-Windows", UpdateChecker.CurrentVersion, allowAutoRedirect: false);
 
     private static GeoMeta LoadMeta()
     {

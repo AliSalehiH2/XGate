@@ -128,21 +128,38 @@ public sealed class ServerCardViewModel : INotifyPropertyChanged
     public string EndpointLine => $"{Node.Host}:{Node.Port}";
     public string DetailLine => $"{Node.Host}:{Node.Port} · {Node.Network.ToUpperInvariant()} / {Node.Security.ToUpperInvariant()}";
 
-    public string PingText => Node.LatencyMs switch
+    private bool _isTestingPing;
+    public bool IsTestingPing
     {
-        null => "—",
-        <= 0 => "Timeout",
-        _ => $"{Node.LatencyMs} ms"
-    };
+        get => _isTestingPing;
+        set
+        {
+            if (_isTestingPing == value) return;
+            _isTestingPing = value;
+            OnPropertyChanged(nameof(PingText));
+            OnPropertyChanged(nameof(PingBrush));
+        }
+    }
 
-    public System.Windows.Media.Brush PingBrush => Node.LatencyMs switch
-    {
-        null => BrMuted,
-        <= 0 => BrRed,
-        <= 800 => BrGreen,
-        <= 2000 => BrAmber,
-        _ => BrRed
-    };
+    public string PingText => _isTestingPing
+        ? "…"
+        : Node.LatencyMs switch
+        {
+            null => "—",
+            <= 0 => "Timeout",
+            _ => $"{Node.LatencyMs} ms"
+        };
+
+    public System.Windows.Media.Brush PingBrush => _isTestingPing
+        ? BrAmber
+        : Node.LatencyMs switch
+        {
+            null => BrMuted,
+            <= 0 => BrRed,
+            <= 800 => BrGreen,
+            <= 2000 => BrAmber,
+            _ => BrRed
+        };
 
     public System.Windows.Media.Brush CardBg => _isSelected ? BrCardSel : BrCardIdle;
     public System.Windows.Media.Brush CardBorder => _isSelected ? BrBorderSel : BrBorderIdle;
@@ -168,11 +185,17 @@ public partial class MainWindow : Window
     private AppState _state = new();
     private List<ServerCardViewModel> _cards = [];
     private WinForms.NotifyIcon? _trayIcon;
+    private MiniWidgetWindow? _miniWidget;
+    private bool _miniModeActive;
+    private bool _suppressCompactComboChange;
     private bool _reallyExiting;
     private bool _isConnecting;
     private bool _isDisconnecting;
     private bool _pulseRunning;
     private bool _connectingAnimRunning;
+    private bool _connectedHaloRunning;
+    private bool _compactHaloRunning;
+    private bool _compactConnectAnimRunning;
     private bool _lastSparkZero;
     private bool _isAdmin;
     private WindowsUpdateManifest? _pendingUpdate;
@@ -283,7 +306,7 @@ public partial class MainWindow : Window
             if (!string.IsNullOrWhiteSpace(StateStore.LastLoadWarning))
             {
                 _engine.Log("[Settings] " + StateStore.LastLoadWarning);
-                System.Windows.MessageBox.Show(
+                DarkDialog.Show(
                     StateStore.LastLoadWarning,
                     "Saved Settings Backup Created",
                     MessageBoxButton.OK,
@@ -299,13 +322,54 @@ public partial class MainWindow : Window
         bool show = _engine.IsKillSwitchActive && !_engine.IsConnected && !_engine.IsReconnecting && !_isConnecting && !_isDisconnecting;
         if (KillSwitchReleaseBox != null) KillSwitchReleaseBox.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         if (CompactKsReleaseBar != null) CompactKsReleaseBar.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (_state.CompactMode && !_miniModeActive)
+        {
+            Height = show ? 206 : 178;
+        }
     }
 
     private void SyncCompactHeroVisuals(string? downStr = null, string? upStr = null)
     {
-        if (CompactNodeNameText == null) return;
         var node = _engine.ActiveNode ?? GetSelectedNode();
-        CompactNodeNameText.Text = node != null ? node.Name : "No Server";
+        var nodeLabel = node != null ? node.Name : "No Server";
+        string miniState = "idle";
+        string miniStatus = "Disconnected";
+        string miniTip = $"{nodeLabel} · Click to connect";
+        var compactHaloSb = (Storyboard)FindResource("CompactConnectedHaloStoryboard");
+        var compactConnSb = (Storyboard)FindResource("CompactConnectingHaloStoryboard");
+
+        if (_isConnecting || _engine.IsReconnecting)
+        {
+            miniState = "connecting";
+            miniStatus = _engine.IsReconnecting ? $"Reconnecting · {nodeLabel}" : $"Connecting · {nodeLabel}";
+            miniTip = miniStatus;
+        }
+        else if (_isDisconnecting)
+        {
+            miniState = "disconnecting";
+            miniStatus = "Disconnecting…";
+            miniTip = miniStatus;
+        }
+        else if (_engine.IsConnected)
+        {
+            bool turbo = _engine.IsActiveSessionTurbo;
+            bool verified = _engine.IsExitVerified || turbo;
+            miniState = verified ? "connected" : "unverified";
+            var speed = downStr != null && upStr != null ? $"↓ {downStr} · ↑ {upStr}" : $"↓ {FormatRate(_engine.RxRateBps)} · ↑ {FormatRate(_engine.TxRateBps)}";
+            miniStatus = $"{(turbo ? "⚡ Turbo" : (verified ? "Connected" : "Unverified"))} · {nodeLabel}";
+            miniTip = $"{miniStatus}\n{speed}\nClick to disconnect · Drag to move";
+        }
+        else if (_engine.IsKillSwitchActive)
+        {
+            miniState = "kslocked";
+            miniStatus = "Kill Switch Active (Locked)";
+            miniTip = "Kill Switch Active · Click to reconnect";
+        }
+
+        _miniWidget?.UpdateState(miniState, miniTip, miniStatus, _engine.IsConnected);
+
+        if (CompactNodeNameText == null) return;
+        CompactNodeNameText.Text = nodeLabel;
 
         if (_isConnecting || _engine.IsReconnecting)
         {
@@ -318,12 +382,20 @@ public partial class MainWindow : Window
             CompactHeroBg.Background = new LinearGradientBrush(
                 System.Windows.Media.Color.FromRgb(22, 24, 34),
                 System.Windows.Media.Color.FromRgb(15, 18, 28), 45);
+            if (_compactHaloRunning) { compactHaloSb.Stop(this); _compactHaloRunning = false; }
+            FadeElement(CompactShamsa, 0.72, 220);
+            FadeElement(CompactAstrolabe, 0.64, 220);
+            if (!_compactConnectAnimRunning) { compactConnSb.Begin(this, true); _compactConnectAnimRunning = true; }
         }
         else if (_isDisconnecting)
         {
             CompactStatusBadgeText.Text = "DISCONNECTING";
             CompactStatusBadgeText.Foreground = (System.Windows.Media.Brush)FindResource("StatusAmber");
             CompactHeroSubText.Text = "Closing tunnel…";
+            if (_compactConnectAnimRunning) { compactConnSb.Stop(this); _compactConnectAnimRunning = false; }
+            if (_compactHaloRunning) { compactHaloSb.Stop(this); _compactHaloRunning = false; }
+            FadeElement(CompactShamsa, 0.0, 200);
+            FadeElement(CompactAstrolabe, 0.0, 200);
         }
         else if (_engine.IsConnected)
         {
@@ -343,10 +415,14 @@ public partial class MainWindow : Window
                 ? $"{_engine.VerifiedExitIp} · {speed}"
                 : speed;
             CompactPowerIcon.Stroke = new SolidColorBrush(System.Windows.Media.Color.FromRgb(56, 204, 146));
-            CompactPowerHalo.Fill = new SolidColorBrush(System.Windows.Media.Color.FromArgb(52, 16, 185, 129));
+            CompactPowerHalo.Fill = new SolidColorBrush(System.Windows.Media.Color.FromArgb(34, 16, 185, 129));
             CompactHeroBg.Background = new LinearGradientBrush(
                 System.Windows.Media.Color.FromRgb(13, 30, 26),
                 System.Windows.Media.Color.FromRgb(12, 20, 26), 45);
+            if (_compactConnectAnimRunning) { compactConnSb.Stop(this); _compactConnectAnimRunning = false; }
+            FadeElement(CompactShamsa, 0.28, 420);
+            FadeElement(CompactAstrolabe, 0.22, 420);
+            if (!_compactHaloRunning) { compactHaloSb.Begin(this, true); _compactHaloRunning = true; }
         }
         else if (_engine.IsKillSwitchActive)
         {
@@ -359,6 +435,10 @@ public partial class MainWindow : Window
             CompactHeroBg.Background = new LinearGradientBrush(
                 System.Windows.Media.Color.FromRgb(30, 16, 20),
                 System.Windows.Media.Color.FromRgb(16, 14, 22), 45);
+            if (_compactConnectAnimRunning) { compactConnSb.Stop(this); _compactConnectAnimRunning = false; }
+            if (_compactHaloRunning) { compactHaloSb.Stop(this); _compactHaloRunning = false; }
+            FadeElement(CompactShamsa, 0.0, 240);
+            FadeElement(CompactAstrolabe, 0.0, 240);
         }
         else
         {
@@ -373,6 +453,10 @@ public partial class MainWindow : Window
             CompactHeroBg.Background = new LinearGradientBrush(
                 System.Windows.Media.Color.FromRgb(19, 25, 38),
                 System.Windows.Media.Color.FromRgb(14, 19, 29), 45);
+            if (_compactConnectAnimRunning) { compactConnSb.Stop(this); _compactConnectAnimRunning = false; }
+            if (_compactHaloRunning) { compactHaloSb.Stop(this); _compactHaloRunning = false; }
+            FadeElement(CompactShamsa, 0.0, 240);
+            FadeElement(CompactAstrolabe, 0.0, 240);
         }
     }
 
@@ -409,6 +493,36 @@ public partial class MainWindow : Window
         Top = wa.Top + Math.Max(0, (wa.Height - h) / 2.0);
     }
 
+    private void EnterMiniModeBtn_Click(object sender, RoutedEventArgs e) => EnterMiniMode();
+
+    private void EnterMiniMode()
+    {
+        if (_miniWidget == null)
+        {
+            _miniWidget = new MiniWidgetWindow(
+                openCompact: () => ExitMiniMode(compact: true),
+                openFull: () => ExitMiniMode(compact: false),
+                toggleConnect: () => Dispatcher.BeginInvoke(() => HeroOrb_Click(this, new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left))),
+                syncSub: () => Dispatcher.BeginInvoke(() => SyncSubBtn_Click(this, new RoutedEventArgs())),
+                onHide: () => _miniModeActive = false);
+        }
+        _miniModeActive = true;
+        SyncCompactHeroVisuals();
+        Hide();
+        _miniWidget.Show();
+        _miniWidget.Activate();
+    }
+
+    private void ExitMiniMode(bool compact)
+    {
+        _miniModeActive = false;
+        _miniWidget?.Hide();
+        ApplyLayoutMode(compact, saveState: true);
+        Show();
+        WindowState = WindowState.Normal;
+        Activate();
+    }
+
     private void ApplyLayoutMode(bool compact, bool saveState)
     {
         _state.CompactMode = compact;
@@ -419,9 +533,10 @@ public partial class MainWindow : Window
             if (WindowState == WindowState.Maximized) WindowState = WindowState.Normal;
             FullWorkspaceRoot.Visibility = Visibility.Collapsed;
             WindscribeCompactRoot.Visibility = Visibility.Visible;
-            MinWidth = 332;
-            MinHeight = 460;
-            CenterWithinWorkArea(344, 492);
+            MinWidth = 344;
+            MinHeight = 172;
+            bool ksShow = _engine.IsKillSwitchActive && !_engine.IsConnected && !_engine.IsReconnecting && !_isConnecting && !_isDisconnecting;
+            CenterWithinWorkArea(368, ksShow ? 206 : 178);
             SyncCompactHeroVisuals();
         }
         else
@@ -433,6 +548,22 @@ public partial class MainWindow : Window
             CenterWithinWorkArea(1120, 740);
             RedrawSparkline();
         }
+    }
+
+    private async void CompactServerCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (_suppressCompactComboChange || !IsLoaded || _isConnecting || _isDisconnecting) return;
+        if (CompactServerCombo.SelectedItem is not ServerCardViewModel vm) return;
+        if (string.Equals(_state.SelectedNodeId, vm.Node.Id, StringComparison.Ordinal)) return;
+
+        _state.SelectedNodeId = vm.Node.Id;
+        StateStore.Save(_state);
+        foreach (var c in _cards) c.IsSelected = c.Node.Id == vm.Node.Id;
+        UpdateHeroIdleSubtitle();
+        SyncCompactHeroVisuals();
+
+        if (_engine.IsConnected && _engine.ActiveNode?.Id != vm.Node.Id)
+            await ConnectNodeAsync(vm.Node);
     }
 
     private void MinimizeBtn_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
@@ -455,17 +586,29 @@ public partial class MainWindow : Window
         }
         catch { }
 
-        var menu = new WinForms.ContextMenuStrip();
-        menu.Items.Add("Open XGate", null, (_, _) => Dispatcher.Invoke(ShowFromTray));
-        menu.Items.Add("Disconnect", null, (_, _) => Dispatcher.Invoke(async () => await DisconnectAsync()));
+        var menu = new WinForms.ContextMenuStrip
+        {
+            BackColor = System.Drawing.Color.FromArgb(0x13, 0x15, 0x1B),
+            ForeColor = System.Drawing.Color.FromArgb(0xEE, 0xEC, 0xE6),
+            ShowImageMargin = false,
+            Renderer = new WinForms.ToolStripProfessionalRenderer(new DarkTrayColorTable())
+        };
+        var openItem = menu.Items.Add("Open XGate", null, (_, _) => Dispatcher.Invoke(ShowFromTray));
+        openItem.ForeColor = System.Drawing.Color.FromArgb(0xEE, 0xEC, 0xE6);
+        var miniItem = menu.Items.Add("Floating Mini Widget", null, (_, _) => Dispatcher.Invoke(EnterMiniMode));
+        miniItem.ForeColor = System.Drawing.Color.FromArgb(0xEE, 0xEC, 0xE6);
+        var discItem = menu.Items.Add("Disconnect", null, (_, _) => Dispatcher.Invoke(async () => await DisconnectAsync()));
+        discItem.ForeColor = System.Drawing.Color.FromArgb(0xEE, 0xEC, 0xE6);
         menu.Items.Add(new WinForms.ToolStripSeparator());
-        menu.Items.Add("Exit App", null, (_, _) =>
+        var exitItem = menu.Items.Add("Exit App", null, (_, _) =>
         {
             _reallyExiting = true;
+            _miniWidget?.Close();
             _trayIcon!.Visible = false;
             _engine.Dispose();
             System.Windows.Application.Current.Shutdown();
         });
+        exitItem.ForeColor = System.Drawing.Color.FromArgb(0xF8, 0x71, 0x71);
 
         _trayIcon = new WinForms.NotifyIcon
         {
@@ -479,6 +622,8 @@ public partial class MainWindow : Window
 
     private void ShowFromTray()
     {
+        _miniModeActive = false;
+        _miniWidget?.Hide();
         Show();
         WindowState = WindowState.Normal;
         Activate();
@@ -493,6 +638,7 @@ public partial class MainWindow : Window
         }
         else
         {
+            _miniWidget?.Close();
             _trayIcon?.Dispose();
             _engine.Dispose();
         }
@@ -504,6 +650,8 @@ public partial class MainWindow : Window
         _engine.KillSwitchEnabled = _state.KillSwitchEnabled;
         _engine.BlockQuic = _state.BlockQuic;
         _engine.TurboFastMode = _state.TurboFastMode;
+        _engine.CustomTunMtu = _state.CustomTunMtu;
+        _engine.CustomTcpBufferSize = _state.CustomTcpBufferSize;
         TurboModeToggle.IsChecked = _state.TurboFastMode;
         CompactTurboToggle.IsChecked = _state.TurboFastMode;
         KillSwitchToggle.IsChecked = _state.KillSwitchEnabled;
@@ -552,9 +700,38 @@ public partial class MainWindow : Window
 
     private async Task ApplyTurboModeToggleAsync(bool enabled)
     {
+        if (_state.TurboFastMode == enabled)
+        {
+            if (TurboModeToggle.IsChecked != enabled) TurboModeToggle.IsChecked = enabled;
+            if (CompactTurboToggle.IsChecked != enabled) CompactTurboToggle.IsChecked = enabled;
+            return;
+        }
+
+        if (enabled)
+        {
+            var confirm = DarkDialog.Show(
+                "Turbo Fast Mode prioritizes raw speed over leak protection.\n\n" +
+                "When enabled:\n" +
+                "• WFP Kill Switch & IPv6/firewall hardening are SKIPPED\n" +
+                "• Proxy cleanup & blocking exit-IP verification are skipped\n" +
+                "• MTU 1420, larger buffers, and QUIC/HTTP3 are enabled\n\n" +
+                "Not recommended for sensitive or high-security use. Use with caution.",
+                "Turbo Fast Mode — Caution",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,
+                this,
+                primaryText: "Enable Turbo",
+                secondaryText: "Stay Protected");
+            if (confirm != MessageBoxResult.Yes)
+            {
+                if (TurboModeToggle.IsChecked != false) TurboModeToggle.IsChecked = false;
+                if (CompactTurboToggle.IsChecked != false) CompactTurboToggle.IsChecked = false;
+                return;
+            }
+        }
+
         if (TurboModeToggle.IsChecked != enabled) TurboModeToggle.IsChecked = enabled;
         if (CompactTurboToggle.IsChecked != enabled) CompactTurboToggle.IsChecked = enabled;
-        if (_state.TurboFastMode == enabled) return;
 
         _state.TurboFastMode = enabled;
         _engine.TurboFastMode = enabled;
@@ -697,7 +874,19 @@ public partial class MainWindow : Window
 
         HomeServersList.ItemsSource = _cards;
         FullServersList.ItemsSource = _cards;
-        if (CompactServersList != null) CompactServersList.ItemsSource = _cards;
+        if (CompactServerCombo != null)
+        {
+            _suppressCompactComboChange = true;
+            try
+            {
+                CompactServerCombo.ItemsSource = _cards;
+                CompactServerCombo.SelectedItem = _cards.FirstOrDefault(c => c.IsSelected);
+            }
+            finally
+            {
+                _suppressCompactComboChange = false;
+            }
+        }
         ExtraSubsList.ItemsSource = (_state.ExtraSubscriptions ?? [])
             .Select(s => new ExtraSubViewModel { Url = s.Url, NodeCount = s.Nodes.Count })
             .ToList();
@@ -752,12 +941,13 @@ public partial class MainWindow : Window
         _state.ExtraSubscriptions ??= [];
         if (string.IsNullOrWhiteSpace(url) && _state.ExtraSubscriptions.Count == 0)
         {
-            System.Windows.MessageBox.Show("Paste your subscription URL first (or add an extra source in Servers & Import).", "Subscription Required", MessageBoxButton.OK, MessageBoxImage.Information);
+            DarkDialog.Show("Paste your subscription URL first (or add an extra source in Servers & Import).", "Subscription Required", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
         SyncSubBtn.IsEnabled = false;
         SyncSubBtn.Content = "Syncing...";
+        if (CompactSyncBtn != null) { CompactSyncBtn.IsEnabled = false; CompactSyncBtn.Content = "…"; }
         var errors = new List<string>();
         try
         {
@@ -799,7 +989,7 @@ public partial class MainWindow : Window
 
             if (errors.Count > 0)
             {
-                System.Windows.MessageBox.Show("Some sources failed to sync:\n\n" + string.Join("\n", errors), "Sync Warning", MessageBoxButton.OK, MessageBoxImage.Warning);
+                DarkDialog.Show("Some sources failed to sync:\n\n" + string.Join("\n", errors), "Sync Warning", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             else if (all.Count > 0 && all.Count <= 12)
             {
@@ -810,6 +1000,7 @@ public partial class MainWindow : Window
         {
             SyncSubBtn.IsEnabled = true;
             SyncSubBtn.Content = "Sync";
+            if (CompactSyncBtn != null) { CompactSyncBtn.IsEnabled = true; CompactSyncBtn.Content = "↻"; }
         }
     }
 
@@ -860,7 +1051,7 @@ public partial class MainWindow : Window
                 ImportSingleBox.Clear();
                 RebuildServerCards();
                 if (errs.Count > 0)
-                    System.Windows.MessageBox.Show($"Added {addedSubs} subscription(s) ({totalNodes} nodes).\n\nErrors:\n" + string.Join("\n", errs), "Partial Import", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    DarkDialog.Show($"Added {addedSubs} subscription(s) ({totalNodes} nodes).\n\nErrors:\n" + string.Join("\n", errs), "Partial Import", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             finally
             {
@@ -874,7 +1065,7 @@ public partial class MainWindow : Window
         var parsed = SubscriptionParser.ParseSubscriptionText(raw);
         if (parsed.Count == 0)
         {
-            System.Windows.MessageBox.Show("Unsupported or malformed input. Paste an http(s):// subscription URL OR vless://, ss://, trojan://, or vmess:// link(s).", "Import Error", MessageBoxButton.OK, MessageBoxImage.Warning);
+            DarkDialog.Show("Unsupported or malformed input. Paste an http(s):// subscription URL OR vless://, ss://, trojan://, or vmess:// link(s).", "Import Error", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
@@ -914,9 +1105,16 @@ public partial class MainWindow : Window
         _state.SelectedNodeId = id;
         StateStore.Save(_state);
         foreach (var c in _cards) c.IsSelected = c.Node.Id == id;
+        if (CompactServerCombo != null)
+        {
+            _suppressCompactComboChange = true;
+            try { CompactServerCombo.SelectedItem = _cards.FirstOrDefault(c => c.IsSelected); }
+            finally { _suppressCompactComboChange = false; }
+        }
 
         var node = GetSelectedNode();
         if (node == null) return;
+        SyncCompactHeroVisuals();
 
         if (_engine.IsConnected && _engine.ActiveNode?.Id == id)
             await DisconnectAsync();
@@ -937,7 +1135,7 @@ public partial class MainWindow : Window
         var node = GetSelectedNode();
         if (node == null)
         {
-            System.Windows.MessageBox.Show(
+            DarkDialog.Show(
                 action == OrbPrimaryAction.ReconnectUnderKillSwitch
                     ? "No server is selected to reconnect. Select a server, or click 'Release Kill Switch' if you intentionally want direct internet."
                     : "Sync a subscription link or import a server first.",
@@ -952,7 +1150,7 @@ public partial class MainWindow : Window
     private async void ReleaseKillSwitchBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_isConnecting || _isDisconnecting) return;
-        var confirm = System.Windows.MessageBox.Show(
+        var confirm = DarkDialog.Show(
             "Release the Kill Switch and allow direct (non-VPN) internet traffic on this PC?",
             "Release Kill Switch",
             MessageBoxButton.YesNo,
@@ -977,7 +1175,7 @@ public partial class MainWindow : Window
         }
         else
         {
-            System.Windows.MessageBox.Show("None of the servers responded to the real Xray delay test.", "No Reachable Server", MessageBoxButton.OK, MessageBoxImage.Warning);
+            DarkDialog.Show("None of the servers responded to the real Xray delay test.", "No Reachable Server", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -985,7 +1183,7 @@ public partial class MainWindow : Window
     {
         if (_engine.IsKillSwitchActive)
         {
-            System.Windows.MessageBox.Show(
+            DarkDialog.Show(
                 "The WFP Kill Switch is currently active and blocks direct probes to other servers.\n\nDisconnect, switch to Bypass IR, or enable ⚡ Turbo Fast Mode to run Ping / Auto-Best.",
                 "Kill Switch Active",
                 MessageBoxButton.OK,
@@ -996,8 +1194,9 @@ public partial class MainWindow : Window
         TestAllBtn.IsEnabled = false;
         AutoBestBtn.IsEnabled = false;
         TestAllBtn.Content = "Testing...";
-        if (CompactPingBtn != null) { CompactPingBtn.IsEnabled = false; CompactPingBtn.Content = "..."; }
+        if (CompactPingBtn != null) { CompactPingBtn.IsEnabled = false; CompactPingBtn.Content = "…"; }
         if (CompactBestBtn != null) CompactBestBtn.IsEnabled = false;
+        foreach (var c in _cards) c.IsTestingPing = true;
         try
         {
             string? physAlias = _engine.ActivePhysicalAlias;
@@ -1006,17 +1205,207 @@ public partial class MainWindow : Window
                 try { physAlias = WindowsNetworkCleaner.GetBestPhysicalUplink(TrueVpnEngine.TunInterfaceName).Alias; } catch { }
             }
             var nodes = AllNodes();
-            await LatencyTester.BenchmarkAllAsync(nodes, _engine.AssetDir, physAlias);
-            foreach (var c in _cards) c.NotifyPingChanged();
+            await LatencyTester.BenchmarkAllAsync(nodes, _engine.AssetDir, physAlias, onNodeTested: tested =>
+            {
+                Dispatcher.BeginInvoke(() =>
+                {
+                    var card = _cards.FirstOrDefault(c => c.Node.Id == tested.Id);
+                    if (card != null)
+                    {
+                        card.IsTestingPing = false;
+                        card.NotifyPingChanged();
+                    }
+                });
+            });
+            foreach (var c in _cards) { c.IsTestingPing = false; c.NotifyPingChanged(); }
         }
         finally
         {
+            foreach (var c in _cards) c.IsTestingPing = false;
             TestAllBtn.IsEnabled = true;
             AutoBestBtn.IsEnabled = true;
             TestAllBtn.Content = "Test Pings";
             if (CompactPingBtn != null) { CompactPingBtn.IsEnabled = true; CompactPingBtn.Content = "Ping"; }
             if (CompactBestBtn != null) CompactBestBtn.IsEnabled = true;
         }
+    }
+
+    private bool _tuneBusy;
+
+    private async void AutoTuneBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_tuneBusy || _isConnecting || _isDisconnecting) return;
+        if (_engine.IsKillSwitchActive)
+        {
+            DarkDialog.Show(
+                "The WFP Kill Switch is active and blocks direct Path MTU / server probes.\n\nDisconnect, switch to Bypass IR, or disable Kill Switch before running Auto-Tune.",
+                "Kill Switch Active",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            return;
+        }
+
+        var choice = DarkDialog.Show(
+            "Auto-Tune measures your real Path MTU (ICMP DF), RTT, jitter, packet loss, and live server latency to pick the best settings for your connection.\n\n" +
+            "• Safe Mode (Recommended): keeps WFP Kill Switch, IPv6 block & strict verification ON.\n" +
+            "• Unsafe Turbo: prioritizes raw speed (skips Kill Switch, firewall hardening & cleanup — use with caution).\n\n" +
+            "Use the 'Default' button anytime to restore factory settings.",
+            "Auto-Tune Connection Profile",
+            MessageBoxButton.YesNoCancel,
+            MessageBoxImage.Question,
+            this,
+            primaryText: "Safe Mode",
+            secondaryText: "Unsafe Turbo",
+            cancelText: "Cancel");
+        if (choice == MessageBoxResult.Cancel) return;
+
+        bool wantTurbo = choice == MessageBoxResult.No;
+        _tuneBusy = true;
+        if (AutoTuneBtn != null) AutoTuneBtn.IsEnabled = false;
+        if (AutoTuneBtnLabel != null) AutoTuneBtnLabel.Text = "Tuning…";
+        if (AutoTuneProgressCard != null) AutoTuneProgressCard.Visibility = Visibility.Visible;
+        if (AutoTuneProgressText != null) AutoTuneProgressText.Text = "Starting Path MTU probe…";
+        if (CompactAutoTuneBtn != null) { CompactAutoTuneBtn.IsEnabled = false; CompactAutoTuneBtn.Content = "…"; }
+        TestAllBtn.IsEnabled = false;
+        AutoBestBtn.IsEnabled = false;
+        foreach (var c in _cards) c.IsTestingPing = true;
+
+        try
+        {
+            string? physAlias = _engine.ActivePhysicalAlias;
+            if (string.IsNullOrWhiteSpace(physAlias))
+            {
+                try { physAlias = WindowsNetworkCleaner.GetBestPhysicalUplink(TrueVpnEngine.TunInterfaceName).Alias; } catch { }
+            }
+            var nodes = AllNodes();
+            var res = await ConnectionTuner.RunAsync(
+                nodes,
+                unsafeTurboMode: wantTurbo,
+                _engine.AssetDir,
+                physAlias,
+                onProgress: msg => Dispatcher.BeginInvoke(() =>
+                {
+                    HeaderStatusText.Text = msg;
+                    if (AutoTuneProgressText != null) AutoTuneProgressText.Text = msg;
+                    if (CompactHeroSubText != null) CompactHeroSubText.Text = msg;
+                }),
+                onNodeTested: tested => Dispatcher.BeginInvoke(() =>
+                {
+                    var card = _cards.FirstOrDefault(c => c.Node.Id == tested.Id);
+                    if (card != null)
+                    {
+                        card.IsTestingPing = false;
+                        card.NotifyPingChanged();
+                    }
+                }));
+
+            foreach (var c in _cards) { c.IsTestingPing = false; c.NotifyPingChanged(); }
+            var bestSummary = res.BestNode != null
+                ? $"{res.BestNode.Name} ({res.BestNode.LatencyMs} ms)"
+                : "No reachable server found";
+            var modeLabel = wantTurbo ? "Unsafe Turbo (Kill Switch OFF)" : "Safe Mode (Kill Switch ON)";
+
+            var apply = DarkDialog.Show(
+                $"Measured on {res.ProbeTarget}:\n" +
+                $"• Unfragmented Path MTU: {res.PathMtu}\n" +
+                $"• Avg RTT / Jitter / Loss: {res.AvgRttMs} ms / {res.JitterMs} ms / {res.PacketLossPct}%\n\n" +
+                $"Recommended Profile ({modeLabel}):\n" +
+                $"• TUN MTU: {res.RecommendedMtu}\n" +
+                $"• TCP Buffer: {res.RecommendedTcpBuffer}\n" +
+                $"• QUIC (UDP:443): {(res.RecommendedBlockQuic ? "Blocked (TCP/HTTP2)" : "Allowed (HTTP/3)")}\n" +
+                $"• Fastest Server: {bestSummary}\n\n" +
+                "Apply these tuned settings now?",
+                "Auto-Tune Complete",
+                MessageBoxButton.YesNo,
+                wantTurbo ? MessageBoxImage.Warning : MessageBoxImage.Information,
+                this,
+                primaryText: "Apply Profile",
+                secondaryText: "Keep Current");
+
+            if (apply == MessageBoxResult.Yes)
+            {
+                _state.CustomTunMtu = res.RecommendedMtu;
+                _state.CustomTcpBufferSize = res.RecommendedTcpBuffer;
+                _state.TurboFastMode = wantTurbo;
+                _state.BlockQuic = res.RecommendedBlockQuic;
+                _state.KillSwitchEnabled = res.RecommendedKillSwitch;
+                if (wantTurbo && _state.RouteMode == VpnRouteMode.StrictAntiLeak)
+                    _state.RouteMode = VpnRouteMode.GlobalTrueVpn;
+                if (res.BestNode != null)
+                    _state.SelectedNodeId = res.BestNode.Id;
+
+                _engine.CustomTunMtu = _state.CustomTunMtu;
+                _engine.CustomTcpBufferSize = _state.CustomTcpBufferSize;
+                _engine.TurboFastMode = _state.TurboFastMode;
+                _engine.BlockQuic = _state.BlockQuic;
+                _engine.KillSwitchEnabled = _state.KillSwitchEnabled;
+
+                TurboModeToggle.IsChecked = _state.TurboFastMode;
+                CompactTurboToggle.IsChecked = _state.TurboFastMode;
+                KillSwitchToggle.IsChecked = _state.KillSwitchEnabled;
+                CompactKillSwitchToggle.IsChecked = _state.KillSwitchEnabled;
+                BlockQuicToggle.IsChecked = _state.BlockQuic;
+                SyncRouteRadios(_state.RouteMode);
+                StateStore.Save(_state);
+                RebuildServerCards();
+                SyncTurboToggleVisuals();
+                UpdateRouteDetailText();
+                _engine.Log($"[AutoTune] Applied {(wantTurbo ? "Unsafe Turbo" : "Safe")} profile: PathMTU={res.PathMtu} -> MTU={res.RecommendedMtu}, Buf={res.RecommendedTcpBuffer}, QUIC={(res.RecommendedBlockQuic ? "OFF" : "ON")}, Best={bestSummary}.");
+
+                if (res.BestNode != null)
+                    await ConnectNodeAsync(res.BestNode);
+            }
+            else
+            {
+                SyncCompactHeroVisuals();
+            }
+        }
+        catch (Exception ex)
+        {
+            DarkDialog.Show($"Auto-Tune failed: {ex.Message}", "Auto-Tune Error", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            _tuneBusy = false;
+            foreach (var c in _cards) c.IsTestingPing = false;
+            if (AutoTuneBtn != null) AutoTuneBtn.IsEnabled = true;
+            if (AutoTuneBtnLabel != null) AutoTuneBtnLabel.Text = "Auto-Tune";
+            if (AutoTuneProgressCard != null) AutoTuneProgressCard.Visibility = Visibility.Collapsed;
+            if (CompactAutoTuneBtn != null) { CompactAutoTuneBtn.IsEnabled = true; CompactAutoTuneBtn.Content = "Tune"; }
+            TestAllBtn.IsEnabled = true;
+            AutoBestBtn.IsEnabled = true;
+            SyncCompactHeroVisuals();
+        }
+    }
+
+    private async void ResetDefaultTuningBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _state.CustomTunMtu = null;
+        _state.CustomTcpBufferSize = null;
+        _state.TurboFastMode = false;
+        _state.KillSwitchEnabled = true;
+        _state.BlockQuic = true;
+        _state.RouteMode = VpnRouteMode.GlobalTrueVpn;
+
+        _engine.CustomTunMtu = null;
+        _engine.CustomTcpBufferSize = null;
+        _engine.TurboFastMode = false;
+        _engine.KillSwitchEnabled = true;
+        _engine.BlockQuic = true;
+
+        TurboModeToggle.IsChecked = false;
+        CompactTurboToggle.IsChecked = false;
+        KillSwitchToggle.IsChecked = true;
+        CompactKillSwitchToggle.IsChecked = true;
+        BlockQuicToggle.IsChecked = true;
+        SyncRouteRadios(_state.RouteMode);
+        StateStore.Save(_state);
+        SyncTurboToggleVisuals();
+        UpdateRouteDetailText();
+        _engine.Log($"[AutoTune] Restored factory defaults (Global, MTU {TrueVpnEngine.TunMtu}, {TrueVpnEngine.TunTcpBufferSize}, KillSwitch ON, QUIC blocked).");
+
+        if (_engine.IsConnected && _engine.ActiveNode != null && !_isConnecting && !_isDisconnecting)
+            await ConnectNodeAsync(_engine.ActiveNode);
     }
 
     private async void RouteMode_Changed(object sender, RoutedEventArgs e)
@@ -1061,22 +1450,29 @@ public partial class MainWindow : Window
     private void UpdateRouteDetailText()
     {
         if (RouteModeDetailLine1 == null || RouteModeDetailLine2 == null) return;
+        var profile = TrueVpnEngine.ResolveSessionProfile(_state.TurboFastMode, _state.RouteMode, _state.BlockQuic, _state.CustomTunMtu, _state.CustomTcpBufferSize);
+        var tunedTag = _state.CustomTunMtu != null || _state.CustomTcpBufferSize != null ? " · Tuned" : "";
+        if (SidebarProfileHintText != null)
+        {
+            var kind = _state.CustomTunMtu != null || _state.CustomTcpBufferSize != null ? "Tuned" : (_state.TurboFastMode ? "Turbo" : "Default");
+            SidebarProfileHintText.Text = $"{kind}: {profile.Mtu} · {profile.TcpBufferSize}";
+        }
         if (_state.RouteMode == VpnRouteMode.StrictAntiLeak)
         {
-            RouteModeDetailLine1.Text = "STRICT ANTI-LEAK: WebRTC STUN + DoT + IPv6 BLOCKED";
-            RouteModeDetailLine2.Text = "DNS: DoH-only · SMHNR/LLMNR/Browser DoH locked";
+            RouteModeDetailLine1.Text = $"STRICT ANTI-LEAK · MTU {profile.Mtu} · {profile.TcpBufferSize}{tunedTag}";
+            RouteModeDetailLine2.Text = "DNS: DoH-only · WebRTC STUN / DoT / IPv6 BLOCKED";
             if (RouteModeDetailLine3 != null) RouteModeDetailLine3.Text = "Clean Mode: Full backup + fail-closed WFP locks";
         }
         else if (_state.TurboFastMode)
         {
             var modeTag = _state.RouteMode == VpnRouteMode.BypassIran ? "Bypass IR" : "Global";
-            RouteModeDetailLine1.Text = $"⚡ TURBO ({modeTag}) · MTU {TrueVpnEngine.TurboTunMtu} · {TrueVpnEngine.TurboTunTcpBufferSize} buf";
+            RouteModeDetailLine1.Text = $"⚡ TURBO ({modeTag}) · MTU {profile.Mtu} · {profile.TcpBufferSize}{tunedTag}";
             RouteModeDetailLine2.Text = "Instant connect · QUIC/HTTP3 ON · KS/Firewall off";
-            if (RouteModeDetailLine3 != null) RouteModeDetailLine3.Text = "Turbo skips proxy cleanup & blocking exit probes";
+            if (RouteModeDetailLine3 != null) RouteModeDetailLine3.Text = "⚠ Speed only — not recommended for sensitive use";
         }
         else if (_state.RouteMode == VpnRouteMode.BypassIran)
         {
-            RouteModeDetailLine1.Text = "Kernel Bypass IR (MTU 1360) · Meter: VPN";
+            RouteModeDetailLine1.Text = $"Bypass IR · MTU {profile.Mtu} · {profile.TcpBufferSize}{tunedTag}";
             RouteModeDetailLine2.Text = "DNS: DoH + direct IR DNS (anti-sinkhole)";
             if (RouteModeDetailLine3 != null) RouteModeDetailLine3.Text = "Clean Mode: Auto-clears WinINet / PAC";
         }
@@ -1084,7 +1480,7 @@ public partial class MainWindow : Window
         {
             var ksLabel = _state.KillSwitchEnabled ? "WFP Kill Switch ON" : "Kill Switch OFF";
             var quicLabel = _state.BlockQuic ? "QUIC off" : "QUIC/HTTP3 on";
-            RouteModeDetailLine1.Text = $"TUN: XGate-VPN · MTU {TrueVpnEngine.TunMtu} · {ksLabel}";
+            RouteModeDetailLine1.Text = $"TUN: MTU {profile.Mtu} · {profile.TcpBufferSize}{tunedTag} · {ksLabel}";
             RouteModeDetailLine2.Text = $"DNS: DoH 1.1.1.1 / 8.8.8.8 · {quicLabel}";
             if (RouteModeDetailLine3 != null) RouteModeDetailLine3.Text = "Clean Mode: Auto-clears WinINet / PAC";
         }
@@ -1094,13 +1490,13 @@ public partial class MainWindow : Window
     {
         if (!_isAdmin)
         {
-            System.Windows.MessageBox.Show("Administrator rights are required to attach the Wintun VPN adapter and OS routing table. Right-click XGate and Run as Administrator.", "Administrator Required", MessageBoxButton.OK, MessageBoxImage.Warning);
+            DarkDialog.Show("Administrator rights are required to attach the Wintun VPN adapter and OS routing table. Right-click XGate and Run as Administrator.", "Administrator Required", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
         if (TrueVpnEngine.IsUnencryptedNode(node))
         {
-            var confirm = System.Windows.MessageBox.Show(
+            var confirm = DarkDialog.Show(
                 $"Security Warning:\n\nThe selected node '{node.Name}' ({node.ProtocolBadge}) has NO transport encryption (security=none).\nYour traffic between this PC and the server would be sent in plaintext.\n\nConnect anyway?",
                 "Unencrypted Server Link",
                 MessageBoxButton.YesNo,
@@ -1257,7 +1653,7 @@ public partial class MainWindow : Window
 
             if (!cleanDisconnect && !string.IsNullOrWhiteSpace(_engine.LastDisconnectWarning))
             {
-                System.Windows.MessageBox.Show(
+                DarkDialog.Show(
                     _engine.LastDisconnectWarning,
                     _engine.IsKillSwitchActive ? "Kill Switch Removal Failed" : "Network Restore Warning",
                     MessageBoxButton.OK,
@@ -1279,6 +1675,7 @@ public partial class MainWindow : Window
     {
         var pulseSb = (Storyboard)FindResource("OrbPulseStoryboard");
         var connectSb = (Storyboard)FindResource("ConnectingLionSunStoryboard");
+        var connectedHaloSb = (Storyboard)FindResource("ConnectedHaloStoryboard");
         var tricolourRing = (System.Windows.Media.Brush)FindResource("IranTricolourRingBrush");
 
         if (state == "connected")
@@ -1288,9 +1685,9 @@ public partial class MainWindow : Window
             FadeElement(OrbInnerShine, 0.0, 420);
             FadeElement(OrbBloom, 0.0, 480);
             FadeElement(OrbSwordArc, 0.0, 260);
-            FadeElement(OrbShamsa, 0.0, 380);
-            // Leave a whisper-subtle hint of the precision astrolabe dial when connected
-            FadeElement(OrbAstrolabe, 0.16, 460);
+            // Keep just the Persian halo (Shamsa + Astrolabe) turning slowly at low opacity!
+            FadeElement(OrbShamsa, 0.24, 520);
+            FadeElement(OrbAstrolabe, 0.20, 520);
             OrbPowerIcon.Stroke = new SolidColorBrush(System.Windows.Media.Color.FromRgb(56, 204, 146));
             FadeElement(OrbPowerIcon, 1.0, 320);
 
@@ -1298,9 +1695,11 @@ public partial class MainWindow : Window
             FadeElement(OrbOuterRing, 0.96, 300);
             OrbPulseRing.Stroke = tricolourRing;
             if (!_pulseRunning) { pulseSb.Begin(this, true); _pulseRunning = true; }
+            if (!_connectedHaloRunning) { connectedHaloSb.Begin(this, true); _connectedHaloRunning = true; }
         }
         else if (state == "connecting")
         {
+            if (_connectedHaloRunning) { connectedHaloSb.Stop(this); _connectedHaloRunning = false; }
             if (_pulseRunning) { pulseSb.Stop(this); _pulseRunning = false; }
             FadeElement(OrbPulseRing, 0.0, 180);
             OrbOuterRing.Stroke = tricolourRing;
@@ -1316,13 +1715,14 @@ public partial class MainWindow : Window
         else if (state == "disconnecting")
         {
             if (_connectingAnimRunning) { connectSb.Stop(this); _connectingAnimRunning = false; }
+            if (_connectedHaloRunning) { connectedHaloSb.Stop(this); _connectedHaloRunning = false; }
             if (_pulseRunning) { pulseSb.Stop(this); _pulseRunning = false; }
             FadeElement(OrbLionOverlay, 0.0, 200);
             FadeElement(OrbInnerShine, 0.0, 220);
             FadeElement(OrbBloom, 0.0, 240);
             FadeElement(OrbSwordArc, 0.0, 200);
             FadeElement(OrbShamsa, 0.0, 220);
-            FadeElement(OrbAstrolabe, 0.25, 220);
+            FadeElement(OrbAstrolabe, 0.14, 220);
             FadeElement(OrbOuterRing, 0.60, 220);
             OrbPowerIcon.Stroke = (System.Windows.Media.Brush)FindResource("StatusAmber");
             FadeElement(OrbPowerIcon, 0.72, 220);
@@ -1330,6 +1730,7 @@ public partial class MainWindow : Window
         else
         {
             if (_connectingAnimRunning) { connectSb.Stop(this); _connectingAnimRunning = false; }
+            if (_connectedHaloRunning) { connectedHaloSb.Stop(this); _connectedHaloRunning = false; }
             if (_pulseRunning) { pulseSb.Stop(this); _pulseRunning = false; }
             FadeElement(OrbLionOverlay, 0.0, 240);
             FadeElement(OrbInnerShine, 0.0, 240);
@@ -1370,7 +1771,7 @@ public partial class MainWindow : Window
         if (_engine.IsConnected && _engine.ConnectedSinceUnix > 0)
         {
             var span = TimeSpan.FromSeconds(Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeSeconds() - _engine.ConnectedSinceUnix));
-            uptimeStr = span.ToString(@"hh\:mm\:ss");
+            uptimeStr = span.ToString(@"hh\:mm\:ss", System.Globalization.CultureInfo.InvariantCulture);
         }
         HomeUptimeText.Text = uptimeStr;
         if (_engine.IsConnected)
@@ -1486,6 +1887,8 @@ public partial class MainWindow : Window
             _lastDiagReport = report;
             var verdict = report.ComputeVerdict(_engine.IsConnected);
             DiagItemsList.ItemsSource = report.Items.Select(i => new DiagnosticItemViewModel { Item = i }).ToList();
+            if (DiagEmptyState != null) DiagEmptyState.Visibility = Visibility.Collapsed;
+            if (DiagResultsScroll != null) DiagResultsScroll.Visibility = Visibility.Visible;
             DiagSummaryMeta.Text = $"{verdict.BadgeEn} · {report.PassCount} OK / {report.WarnCount}W / {report.FailCount}F";
             DiagSummaryTitle.Text = verdict.TitleEn;
             DiagSummaryFa.Text = verdict.TitleFa;
@@ -1517,7 +1920,7 @@ public partial class MainWindow : Window
         }
         finally
         {
-            RunDiagnosisBtn.Content = "Run Full Diagnosis";
+            RunDiagnosisBtn.Content = "Run Diagnosis";
             RunDiagnosisBtn.IsEnabled = true;
             _diagBusy = false;
         }
@@ -1537,11 +1940,11 @@ public partial class MainWindow : Window
         {
             var result = await Task.Run(() => item.FixAsync(CancellationToken.None));
             _engine.Log($"[Doctor] Fixed '{item.Title}': {result}");
-            System.Windows.MessageBox.Show(result, $"Fixed: {item.Title}", MessageBoxButton.OK, MessageBoxImage.Information);
+            DarkDialog.Show(result, $"Fixed: {item.Title}", MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (Exception ex)
         {
-            System.Windows.MessageBox.Show($"Fix failed: {ex.Message}", "Auto-Fix Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            DarkDialog.Show($"Fix failed: {ex.Message}", "Auto-Fix Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
@@ -1575,7 +1978,7 @@ public partial class MainWindow : Window
                     results.Add($"• {it.Title}: FAILED ({ex.Message})");
                 }
             }
-            System.Windows.MessageBox.Show(string.Join("\n\n", results), "Auto-Fix Complete", MessageBoxButton.OK, MessageBoxImage.Information);
+            DarkDialog.Show(string.Join("\n\n", results), "Auto-Fix Complete", MessageBoxButton.OK, MessageBoxImage.Information);
         }
         finally
         {
@@ -1587,7 +1990,7 @@ public partial class MainWindow : Window
 
     private async void RescueNetBtn_Click(object sender, RoutedEventArgs e)
     {
-        var ans = System.Windows.MessageBox.Show(
+        var ans = DarkDialog.Show(
             "Emergency Network Reset will:\n\n• Disconnect XGate VPN\n• Clear all Windows proxies, PAC & proxy env vars\n• Remove stale VPN split routes\n• Reset physical adapter DNS to DHCP & restore IPv6\n• Remove Chrome/Edge QUIC policy override\n• Flush DNS & reset Winsock catalog\n\nContinue?",
             "Reset Windows Network",
             MessageBoxButton.YesNo,
@@ -1599,11 +2002,11 @@ public partial class MainWindow : Window
             if (_engine.IsConnected) await DisconnectAsync();
             var summary = await Task.Run(() => NetworkDoctor.EmergencyResetNetworkAsync(_engine));
             _engine.Log($"[Doctor] Emergency Reset: {summary}");
-            System.Windows.MessageBox.Show(summary, "Network Reset Done", MessageBoxButton.OK, MessageBoxImage.Information);
+            DarkDialog.Show(summary, "Network Reset Done", MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (Exception ex)
         {
-            System.Windows.MessageBox.Show($"Reset error: {ex.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            DarkDialog.Show($"Reset error: {ex.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         await ExecuteDiagnosisAsync();
     }
@@ -1612,7 +2015,7 @@ public partial class MainWindow : Window
     {
         if (_lastDiagReport == null)
         {
-            System.Windows.MessageBox.Show("Run Full Diagnosis first.", "No Report Yet", MessageBoxButton.OK, MessageBoxImage.Information);
+            DarkDialog.Show("Run Full Diagnosis first.", "No Report Yet", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         var text = _lastDiagReport.ToSupportText(UpdateChecker.CurrentVersion, _engine.IsConnected, _engine.ActiveNode?.Name, _engine.VerifiedExitIp);
@@ -1645,7 +2048,7 @@ public partial class MainWindow : Window
 
             if (CompactUpdateBtn != null)
             {
-                CompactUpdateBtn.Content = $"Install v{upd.Version}";
+                CompactUpdateBtn.Content = $"v{upd.Version}";
                 CompactUpdateBtn.Foreground = (System.Windows.Media.Brush)FindResource("StatusGreen");
                 CompactUpdateBtn.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(140, 16, 185, 129));
             }
@@ -1655,9 +2058,9 @@ public partial class MainWindow : Window
             UpdateBannerBox.Visibility = Visibility.Collapsed;
             if (CompactUpdateBtn != null)
             {
-                CompactUpdateBtn.Content = "Update";
-                CompactUpdateBtn.Foreground = (System.Windows.Media.Brush)FindResource("TextPrimary");
-                CompactUpdateBtn.BorderBrush = (System.Windows.Media.Brush)FindResource("BorderSubtle");
+                CompactUpdateBtn.Content = "Upd";
+                CompactUpdateBtn.Foreground = (System.Windows.Media.Brush)FindResource("TextMuted");
+                CompactUpdateBtn.BorderBrush = System.Windows.Media.Brushes.Transparent;
             }
         }
     }
@@ -1693,7 +2096,7 @@ public partial class MainWindow : Window
             var sizeMb = _pendingUpdate.HasPatch
                 ? $"{Math.Max(0.1, _pendingUpdate.PatchSizeBytes / 1048576.0):F1} MB delta patch"
                 : $"{Math.Max(1.0, _pendingUpdate.SizeBytes / 1048576.0):F1} MB setup";
-            var confirm = System.Windows.MessageBox.Show(
+            var confirm = DarkDialog.Show(
                 $"XGate v{_pendingUpdate.Version} is ready ({sizeMb}, ECDSA P-256 verified).\n\nDownload, install, and restart XGate now?",
                 $"Install XGate v{_pendingUpdate.Version}",
                 MessageBoxButton.YesNo,
@@ -1713,7 +2116,7 @@ public partial class MainWindow : Window
         if (CompactUpdateBtn != null)
         {
             CompactUpdateBtn.IsEnabled = false;
-            CompactUpdateBtn.Content = "Checking...";
+            CompactUpdateBtn.Content = "…";
         }
         try
         {
@@ -1734,7 +2137,7 @@ public partial class MainWindow : Window
                 var sizeMb = upd.HasPatch
                     ? $"{Math.Max(0.1, upd.PatchSizeBytes / 1048576.0):F1} MB in-app delta patch"
                     : $"{Math.Max(1.0, upd.SizeBytes / 1048576.0):F1} MB full installer";
-                var installNow = System.Windows.MessageBox.Show(
+                var installNow = DarkDialog.Show(
                     $"App: XGate v{upd.Version} is available ({sizeMb}, ECDSA P-256 verified)\nCores: {coreRes.Summary}\nIR Geo: {geoMsg}\n\nDownload, install, and restart XGate now?",
                     $"Update Ready (v{upd.Version})",
                     MessageBoxButton.YesNo,
@@ -1746,7 +2149,7 @@ public partial class MainWindow : Window
             }
             else
             {
-                System.Windows.MessageBox.Show(
+                DarkDialog.Show(
                     $"App: v{UpdateChecker.CurrentVersion} is up to date\nCores: {coreRes.Summary}\nIR Geo: {geoMsg}",
                     "All Components Up to Date",
                     MessageBoxButton.OK,
@@ -1755,7 +2158,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            System.Windows.MessageBox.Show(
+            DarkDialog.Show(
                 $"Could not check for updates right now:\n{ex.Message}",
                 "Update Check Failed",
                 MessageBoxButton.OK,
@@ -1818,7 +2221,7 @@ public partial class MainWindow : Window
             ApplyPendingUpdateVisuals(_pendingUpdate);
             InstallUpdateBtn.IsEnabled = true;
             if (CompactUpdateBtn != null) CompactUpdateBtn.IsEnabled = true;
-            System.Windows.MessageBox.Show(
+            DarkDialog.Show(
                 $"Update download failed:\n{ex.Message}",
                 "Update Error",
                 MessageBoxButton.OK,
@@ -1829,4 +2232,22 @@ public partial class MainWindow : Window
             _isUpdating = false;
         }
     }
+}
+
+internal sealed class DarkTrayColorTable : System.Windows.Forms.ProfessionalColorTable
+{
+    private static readonly System.Drawing.Color Bg = System.Drawing.Color.FromArgb(0x13, 0x15, 0x1B);
+    private static readonly System.Drawing.Color Hover = System.Drawing.Color.FromArgb(0x22, 0x26, 0x32);
+    private static readonly System.Drawing.Color BorderCol = System.Drawing.Color.FromArgb(0x2B, 0x2F, 0x3A);
+    public override System.Drawing.Color ToolStripDropDownBackground => Bg;
+    public override System.Drawing.Color MenuBorder => BorderCol;
+    public override System.Drawing.Color MenuItemBorder => BorderCol;
+    public override System.Drawing.Color MenuItemSelected => Hover;
+    public override System.Drawing.Color MenuItemSelectedGradientBegin => Hover;
+    public override System.Drawing.Color MenuItemSelectedGradientEnd => Hover;
+    public override System.Drawing.Color ImageMarginGradientBegin => Bg;
+    public override System.Drawing.Color ImageMarginGradientMiddle => Bg;
+    public override System.Drawing.Color ImageMarginGradientEnd => Bg;
+    public override System.Drawing.Color SeparatorDark => BorderCol;
+    public override System.Drawing.Color SeparatorLight => Bg;
 }

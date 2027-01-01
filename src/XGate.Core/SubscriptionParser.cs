@@ -10,15 +10,23 @@ public static class SubscriptionParser
     public const long MaxSubscriptionBytes = 5 * 1024 * 1024; // 5 MB ceiling against resource abuse
     public const int MaxNodeCount = 2000;
     public const int MaxRedirects = 5;
+    public const int MaxDisplayNameLength = 128;
 
-    public static void ValidateRedirectTarget(Uri currentUri, Uri nextUri, bool allowInsecureHttp = false)
+    public static void ValidateRedirectTarget(Uri currentUri, Uri nextUri, bool allowInsecureHttp = false) =>
+        CoreHttp.ValidateRedirectTarget(currentUri, nextUri, allowInsecureHttp);
+
+    private static string SanitizeDisplayName(string? raw, string fallback)
     {
-        if (nextUri.Scheme != Uri.UriSchemeHttp && nextUri.Scheme != Uri.UriSchemeHttps)
-            throw new InvalidOperationException($"Blocked redirect to unsupported URI scheme '{nextUri.Scheme}'.");
-
-        if (!allowInsecureHttp && nextUri.Scheme == Uri.UriSchemeHttp)
-            throw new InvalidOperationException(
-                $"Blocked insecure HTTPS -> HTTP redirect downgrade from '{currentUri.Host}' to '{nextUri.Host}'.");
+        if (string.IsNullOrWhiteSpace(raw)) return fallback;
+        var sb = new StringBuilder(Math.Min(raw.Length, MaxDisplayNameLength));
+        foreach (char ch in raw.Trim())
+        {
+            if (char.IsControl(ch)) continue;
+            sb.Append(ch);
+            if (sb.Length >= MaxDisplayNameLength) break;
+        }
+        var cleaned = sb.ToString().Trim();
+        return string.IsNullOrEmpty(cleaned) ? fallback : cleaned;
     }
 
     public static async Task<SubscriptionInfo> FetchAndParseAsync(
@@ -42,74 +50,29 @@ public static class SubscriptionParser
         using var http = CoreHttp.CreateDirectClient(
             TimeSpan.FromSeconds(18), "XGate", UpdateChecker.CurrentVersion, allowAutoRedirect: false);
 
-        Uri currentUri = uri;
-        HttpResponseMessage? resp = null;
-        try
+        using var resp = await CoreHttp.SendWithValidatedRedirectsAsync(
+            http, uri, completionOption: HttpCompletionOption.ResponseHeadersRead,
+            allowInsecureHttp: allowInsecureHttp, maxRedirects: MaxRedirects, ct: ct);
+        resp.EnsureSuccessStatusCode();
+
+        var body = (await CoreHttp.ReadBoundedStringAsync(resp.Content, MaxSubscriptionBytes, ct)).Trim();
+
+        var info = new SubscriptionInfo
         {
-            for (int hop = 0; hop <= MaxRedirects; hop++)
-            {
-                resp?.Dispose();
-                resp = await http.GetAsync(currentUri, HttpCompletionOption.ResponseHeadersRead, ct);
-                int status = (int)resp.StatusCode;
-                if (status is 301 or 302 or 303 or 307 or 308 && resp.Headers.Location != null)
-                {
-                    if (hop == MaxRedirects)
-                        throw new InvalidOperationException($"Subscription exceeded maximum redirect limit ({MaxRedirects}).");
-                    var nextUri = resp.Headers.Location.IsAbsoluteUri
-                        ? resp.Headers.Location
-                        : new Uri(currentUri, resp.Headers.Location);
-                    ValidateRedirectTarget(currentUri, nextUri, allowInsecureHttp);
-                    currentUri = nextUri;
-                    continue;
-                }
-                break;
-            }
+            Url = url.Trim(),
+            LastSyncedUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+        };
 
-            resp!.EnsureSuccessStatusCode();
-
-            if (resp.Content.Headers.ContentLength is > MaxSubscriptionBytes)
-                throw new InvalidDataException($"Subscription payload exceeds maximum allowed size ({MaxSubscriptionBytes / (1024 * 1024)} MB).");
-
-            var body = (await ReadBoundedStringAsync(resp.Content, MaxSubscriptionBytes, ct)).Trim();
-
-            var info = new SubscriptionInfo
-            {
-                Url = url.Trim(),
-                LastSyncedUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
-            };
-
-            if (resp.Headers.TryGetValues("Subscription-Userinfo", out var uiVals))
-            {
-                ParseUserInfo(string.Join(";", uiVals), info);
-            }
-
-            info.Nodes = ParseSubscriptionText(body);
-            if (info.Nodes.Count == 0)
-                throw new InvalidOperationException("No supported VLESS, Shadowsocks, Trojan, or VMess nodes were found in this link.");
-
-            return info;
-        }
-        finally
+        if (resp.Headers.TryGetValues("Subscription-Userinfo", out var uiVals))
         {
-            resp?.Dispose();
+            ParseUserInfo(string.Join(";", uiVals), info);
         }
-    }
 
-    private static async Task<string> ReadBoundedStringAsync(HttpContent content, long maxBytes, CancellationToken ct)
-    {
-        await using var stream = await content.ReadAsStreamAsync(ct);
-        using var ms = new MemoryStream();
-        var buf = new byte[16384];
-        long total = 0;
-        int read;
-        while ((read = await stream.ReadAsync(buf, ct)) > 0)
-        {
-            total += read;
-            if (total > maxBytes)
-                throw new InvalidDataException($"Subscription payload exceeded maximum allowed size ({maxBytes / (1024 * 1024)} MB).");
-            ms.Write(buf, 0, read);
-        }
-        return Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+        info.Nodes = ParseSubscriptionText(body);
+        if (info.Nodes.Count == 0)
+            throw new InvalidOperationException("No supported VLESS, Shadowsocks, Trojan, or VMess nodes were found in this link.");
+
+        return info;
     }
 
     private static void ParseUserInfo(string header, SubscriptionInfo info)
@@ -193,7 +156,7 @@ public static class SubscriptionParser
         int port = TryExtractExplicitPort(raw, out var expPort) ? expPort : (uri.Port > 0 ? uri.Port : 443);
         if (!IsValidPort(port)) return null;
         var q = HttpUtility.ParseQueryString(uri.Query);
-        var name = UnescapeFragment(uri.Fragment, $"{uri.Host}:{port}");
+        var name = SanitizeDisplayName(UnescapeFragment(uri.Fragment, $"{uri.Host}:{port}"), $"{uri.Host}:{port}");
         return new ServerNode
         {
             Id = StableId(raw),
@@ -276,7 +239,7 @@ public static class SubscriptionParser
         return new ServerNode
         {
             Id = StableId(raw),
-            Name = string.IsNullOrWhiteSpace(remark) ? $"{host}:{port}" : remark,
+            Name = SanitizeDisplayName(remark, $"{host}:{port}"),
             Protocol = ProxyProtocol.Shadowsocks,
             Host = host,
             Port = port,
@@ -301,7 +264,7 @@ public static class SubscriptionParser
         return new ServerNode
         {
             Id = StableId(raw),
-            Name = UnescapeFragment(uri.Fragment, $"{uri.Host}:{port}"),
+            Name = SanitizeDisplayName(UnescapeFragment(uri.Fragment, $"{uri.Host}:{port}"), $"{uri.Host}:{port}"),
             Protocol = ProxyProtocol.Trojan,
             Host = uri.Host,
             Port = port,
@@ -338,7 +301,7 @@ public static class SubscriptionParser
             return new ServerNode
             {
                 Id = StableId(raw),
-                Name = GetStr("ps", $"{host}:{port}"),
+                Name = SanitizeDisplayName(GetStr("ps", $"{host}:{port}"), $"{host}:{port}"),
                 Protocol = ProxyProtocol.Vmess,
                 Host = host,
                 Port = port,
@@ -347,7 +310,7 @@ public static class SubscriptionParser
                 AlterId = aid,
                 Encryption = GetStr("scy", "auto"),
                 Network = GetStr("net", "tcp").ToLowerInvariant(),
-                Security = GetStr("tls", "none").ToLowerInvariant() == "tls" ? "tls" : "none",
+                Security = string.Equals(GetStr("tls", "none"), "tls", StringComparison.OrdinalIgnoreCase) ? "tls" : "none",
                 Sni = GetStr("sni"),
                 WsHost = GetStr("host"),
                 WsPath = GetStr("path", "/")

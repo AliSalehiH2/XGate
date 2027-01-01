@@ -14,45 +14,50 @@ public static class StateStore
     /// </summary>
     public static string? LastLoadWarning { get; private set; }
 
+    private static readonly Lock IoLock = new();
+
     public static AppState Load(string? path = null)
     {
-        LastLoadWarning = null;
-        var target = path ?? StatePath;
-        try
+        lock (IoLock)
         {
-            if (!File.Exists(target)) return new AppState();
-            var raw = File.ReadAllText(target).Trim();
-            if (string.IsNullOrEmpty(raw)) return new AppState();
-
-            bool wasPlaintext = !DpapiProtector.IsProtectedPayload(raw);
-            var json = wasPlaintext ? raw : DpapiProtector.UnprotectString(raw);
-            var state = JsonSerializer.Deserialize<AppState>(json)
-                ?? throw new InvalidDataException("Deserialized settings payload was null.");
-
-            // Transparently migrate legacy plaintext state.json to DPAPI-encrypted at rest
-            if (wasPlaintext && path == null)
-            {
-                try { Save(state, target); } catch { }
-            }
-            return state;
-        }
-        catch (Exception ex)
-        {
-            string? backupPath = null;
+            LastLoadWarning = null;
+            var target = path ?? StatePath;
             try
             {
-                if (File.Exists(target) && new FileInfo(target).Length > 0)
-                {
-                    backupPath = $"{target}.corrupt.{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}.bak";
-                    File.Copy(target, backupPath, overwrite: true);
-                }
-            }
-            catch { }
+                if (!File.Exists(target)) return new AppState();
+                var raw = File.ReadAllText(target).Trim();
+                if (string.IsNullOrEmpty(raw)) return new AppState();
 
-            LastLoadWarning = backupPath != null
-                ? $"Your saved settings file could not be read ({ex.Message}). A backup of the original file was preserved at:\n{backupPath}"
-                : $"Your saved settings file could not be read ({ex.Message}). Starting with a fresh configuration.";
-            return new AppState();
+                bool wasPlaintext = !DpapiProtector.IsProtectedPayload(raw);
+                var json = wasPlaintext ? raw : DpapiProtector.UnprotectString(raw);
+                var state = JsonSerializer.Deserialize<AppState>(json)
+                    ?? throw new InvalidDataException("Deserialized settings payload was null.");
+
+                // Transparently migrate legacy plaintext state.json to DPAPI-encrypted at rest
+                if (wasPlaintext && path == null)
+                {
+                    try { SaveLocked(state, target); } catch { }
+                }
+                return state;
+            }
+            catch (Exception ex)
+            {
+                string? backupPath = null;
+                try
+                {
+                    if (File.Exists(target) && new FileInfo(target).Length > 0)
+                    {
+                        backupPath = $"{target}.corrupt.{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}.bak";
+                        File.Copy(target, backupPath, overwrite: true);
+                    }
+                }
+                catch { }
+
+                LastLoadWarning = backupPath != null
+                    ? $"Your saved settings file could not be read ({ex.Message}). A backup of the original file was preserved at:\n{backupPath}"
+                    : $"Your saved settings file could not be read ({ex.Message}). Starting with a fresh configuration.";
+                return new AppState();
+            }
         }
     }
 
@@ -60,12 +65,27 @@ public static class StateStore
 
     public static void Save(AppState state, string? path = null)
     {
-        var target = path ?? StatePath;
+        lock (IoLock)
+        {
+            SaveLocked(state, path ?? StatePath);
+        }
+    }
+
+    private static void SaveLocked(AppState state, string target)
+    {
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         var json = JsonSerializer.Serialize(state, IndentedJson);
         var protectedPayload = DpapiProtector.ProtectString(json);
-        var tmp = target + ".tmp";
-        File.WriteAllText(tmp, protectedPayload);
-        File.Move(tmp, target, overwrite: true);
+        var tmp = $"{target}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(tmp, protectedPayload);
+            File.Move(tmp, target, overwrite: true);
+        }
+        catch
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            throw;
+        }
     }
 }

@@ -39,23 +39,23 @@ Name: "{group}\{cm:UninstallProgram,XGate}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\XGate"; Filename: "{app}\XGate.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""XGate App"""; Flags: runhidden waituntilterminated
-Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""XGate Xray"""; Flags: runhidden waituntilterminated
-Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""XGate Tun2Socks"""; Flags: runhidden waituntilterminated
-Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""XGate App"" dir=out action=allow program=""{app}\XGate.exe"" enable=yes"; Flags: runhidden waituntilterminated
-Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""XGate Xray"" dir=out action=allow program=""{app}\xray.exe"" enable=yes"; Flags: runhidden waituntilterminated
-Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""XGate Tun2Socks"" dir=out action=allow program=""{app}\tun2socks.exe"" enable=yes"; Flags: runhidden waituntilterminated
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""XGate App"""; Flags: runhidden waituntilterminated
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""XGate Xray"""; Flags: runhidden waituntilterminated
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""XGate Tun2Socks"""; Flags: runhidden waituntilterminated
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""XGate App"" dir=out action=allow program=""{app}\XGate.exe"" enable=yes"; Flags: runhidden waituntilterminated
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""XGate Xray"" dir=out action=allow program=""{app}\xray.exe"" enable=yes"; Flags: runhidden waituntilterminated
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""XGate Tun2Socks"" dir=out action=allow program=""{app}\tun2socks.exe"" enable=yes"; Flags: runhidden waituntilterminated
 
 [UninstallRun]
 Filename: "{app}\XGate.exe"; Parameters: "--cleanup-uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "RestoreNetBackup"
-Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""$roots=@('{app}\','$env:ProgramData\XGate\'); Get-CimInstance Win32_Process -Filter \""Name='XGate.exe' OR Name='xray.exe' OR Name='tun2socks.exe'\"" | Where-Object {{ $p=$_.ExecutablePath; $p -and ($roots | Where-Object {{ $p.StartsWith($_,[System.StringComparison]::OrdinalIgnoreCase) }}) }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"""; Flags: runhidden waituntilterminated; RunOnceId: "KillXGateOwned"
-Filename: "route.exe"; Parameters: "delete 0.0.0.0 mask 128.0.0.0 198.18.0.2"; Flags: runhidden waituntilterminated; RunOnceId: "DelRt1"
-Filename: "route.exe"; Parameters: "delete 128.0.0.0 mask 128.0.0.0 198.18.0.2"; Flags: runhidden waituntilterminated; RunOnceId: "DelRt2"
-Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""XGate App"""; Flags: runhidden waituntilterminated; RunOnceId: "DelFw1"
-Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""XGate Xray"""; Flags: runhidden waituntilterminated; RunOnceId: "DelFw2"
-Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""XGate Tun2Socks"""; Flags: runhidden waituntilterminated; RunOnceId: "DelFw3"
-Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""XGate-IPv6-Block"""; Flags: runhidden waituntilterminated; RunOnceId: "DelFwV6"
-Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""Get-NetFirewallRule -Name 'XGate-Strict-*','XGate-KillSwitch-*','XGate-IPv6-Block' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue"""; Flags: runhidden waituntilterminated; RunOnceId: "DelFwStrict"
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""$roots=@('{app}\','$env:ProgramData\XGate\'); Get-CimInstance Win32_Process -Filter \""Name='XGate.exe' OR Name='xray.exe' OR Name='tun2socks.exe'\"" | Where-Object {{ $p=$_.ExecutablePath; $p -and ($roots | Where-Object {{ $p.StartsWith($_,[System.StringComparison]::OrdinalIgnoreCase) }}) }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"""; Flags: runhidden waituntilterminated; RunOnceId: "KillXGateOwned"
+Filename: "{sys}\route.exe"; Parameters: "delete 0.0.0.0 mask 128.0.0.0 198.18.0.2"; Flags: runhidden waituntilterminated; RunOnceId: "DelRt1"
+Filename: "{sys}\route.exe"; Parameters: "delete 128.0.0.0 mask 128.0.0.0 198.18.0.2"; Flags: runhidden waituntilterminated; RunOnceId: "DelRt2"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""XGate App"""; Flags: runhidden waituntilterminated; RunOnceId: "DelFw1"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""XGate Xray"""; Flags: runhidden waituntilterminated; RunOnceId: "DelFw2"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""XGate Tun2Socks"""; Flags: runhidden waituntilterminated; RunOnceId: "DelFw3"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""XGate-IPv6-Block"""; Flags: runhidden waituntilterminated; RunOnceId: "DelFwV6"
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""Get-NetFirewallRule -Name 'XGate-Strict-*','XGate-KillSwitch-*','XGate-IPv6-Block' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue"""; Flags: runhidden waituntilterminated; RunOnceId: "DelFwStrict"
 
 [Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -66,7 +66,7 @@ var
 begin
   AppDir := ExpandConstant('{app}');
   PsCmd := '-NoProfile -NonInteractive -Command "$roots=@(''' + AppDir + '\'',''$env:ProgramData\XGate\''); Get-CimInstance Win32_Process -Filter \"Name=''XGate.exe'' OR Name=''xray.exe'' OR Name=''tun2socks.exe''\" | Where-Object { $p=$_.ExecutablePath; $p -and ($roots | Where-Object { $p.StartsWith($_,[System.StringComparison]::OrdinalIgnoreCase) }) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"';
-  Exec('powershell.exe', PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(500);
   Result := '';
 end;

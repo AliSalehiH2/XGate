@@ -88,18 +88,24 @@ public static class UpdateChecker
         return ver != null ? $"{ver.Major}.{ver.Minor}.{Math.Max(0, ver.Build)}" : "1.6.0";
     }
 
+    private const long MaxManifestBytes = 256 * 1024;
+    private const long MaxPatchZipBytes = 25 * 1024 * 1024;
+    private const long MaxPatchUncompressedBytes = 100 * 1024 * 1024;
+    private const int MaxPatchEntries = 500;
+    private const long MaxSetupExeBytes = 200 * 1024 * 1024;
+
     private static HttpClient CreateDirectClient(TimeSpan timeout) =>
-        CoreHttp.CreateDirectClient(timeout, "XGate-Windows", CurrentVersion);
+        CoreHttp.CreateDirectClient(timeout, "XGate-Windows", CurrentVersion, allowAutoRedirect: false);
 
     private static readonly JsonSerializerOptions CaseInsensitiveJson = new() { PropertyNameCaseInsensitive = true };
 
     public static async Task<WindowsUpdateManifest?> CheckForUpdateAsync(CancellationToken ct = default)
     {
         using var http = CreateDirectClient(TimeSpan.FromSeconds(12));
-        using var resp = await http.GetAsync(ManifestUrl, ct);
+        using var resp = await CoreHttp.SendWithValidatedRedirectsAsync(http, new Uri(ManifestUrl), ct: ct);
         if (!resp.IsSuccessStatusCode) return null;
 
-        var json = await resp.Content.ReadAsStringAsync(ct);
+        var json = await CoreHttp.ReadBoundedStringAsync(resp.Content, MaxManifestBytes, ct);
         var manifest = JsonSerializer.Deserialize<WindowsUpdateManifest>(json, CaseInsensitiveJson);
         if (manifest == null || string.IsNullOrWhiteSpace(manifest.Version)) return null;
 
@@ -128,12 +134,13 @@ public static class UpdateChecker
         Directory.CreateDirectory(payloadDir);
         var zipPath = Path.Combine(stageRoot, $"XGate-Patch-{SanitizeFileSegment(manifest.Version)}.zip");
 
-        var (actualSha, actualSize) = await DownloadFileVerifiedAsync(manifest.PatchUrl, manifest.PatchSizeBytes, manifest.PatchSha256, zipPath, progress, ct);
+        var (actualSha, actualSize) = await DownloadFileVerifiedAsync(manifest.PatchUrl, manifest.PatchSizeBytes, manifest.PatchSha256, zipPath, MaxPatchZipBytes, progress, ct);
         if (!VerifyArtifactSignature("patch", manifest.Version, actualSha, actualSize, manifest.PatchSignature))
         {
             try { File.Delete(zipPath); } catch { }
             throw new CryptographicException("In-app patch failed offline ECDSA P-256 release signature verification. Refusing to apply untrusted update.");
         }
+        ValidateZipSafety(zipPath, payloadDir, MaxPatchEntries, MaxPatchUncompressedBytes);
         await ZipFile.ExtractToDirectoryAsync(zipPath, payloadDir, overwriteFiles: true, ct);
         try { File.Delete(zipPath); } catch { }
 
@@ -174,7 +181,7 @@ for ($i = 0; $i -lt 40; $i++) {{
   Start-Sleep -Milliseconds 250
 }}
 Start-Sleep -Milliseconds 400
-Get-Process -Name 'XGate' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Get-CimInstance Win32_Process -Filter ""Name='XGate.exe'"" | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith(($appDir + '\'), [System.StringComparison]::OrdinalIgnoreCase) }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}
 Start-Sleep -Milliseconds 300
 
 try {{
@@ -230,7 +237,7 @@ try {{
         var fileName = $"XGate-Setup-{SanitizeFileSegment(manifest.Version)}.exe";
         var destPath = Path.Combine(updateDir, fileName);
 
-        var (actualSha, actualSize) = await DownloadFileVerifiedAsync(manifest.DownloadUrl, manifest.SizeBytes, manifest.Sha256, destPath, progress, ct);
+        var (actualSha, actualSize) = await DownloadFileVerifiedAsync(manifest.DownloadUrl, manifest.SizeBytes, manifest.Sha256, destPath, MaxSetupExeBytes, progress, ct);
         if (!VerifyArtifactSignature("setup", manifest.Version, actualSha, actualSize, manifest.SetupSignature))
         {
             try { File.Delete(destPath); } catch { }
@@ -239,11 +246,31 @@ try {{
         return destPath;
     }
 
+    private static void ValidateZipSafety(string zipPath, string destDir, int maxEntries, long maxTotalBytes)
+    {
+        var fullDest = Path.GetFullPath(destDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        using var archive = ZipFile.OpenRead(zipPath);
+        if (archive.Entries.Count > maxEntries)
+            throw new InvalidDataException($"Patch archive has too many entries ({archive.Entries.Count} > {maxEntries}).");
+
+        long totalUncompressed = 0;
+        foreach (var entry in archive.Entries)
+        {
+            var resolved = Path.GetFullPath(Path.Combine(destDir, entry.FullName));
+            if (!resolved.StartsWith(fullDest, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Blocked unsafe zip entry path traversal: '{entry.FullName}'.");
+            totalUncompressed += Math.Max(0, entry.Length);
+            if (totalUncompressed > maxTotalBytes)
+                throw new InvalidDataException($"Patch archive exceeds maximum uncompressed size ({maxTotalBytes / (1024 * 1024)} MB).");
+        }
+    }
+
     private static async Task<(string Sha256, long SizeBytes)> DownloadFileVerifiedAsync(
         string url,
         long fallbackTotalBytes,
         string expectedSha256,
         string destPath,
+        long maxBytes,
         IProgress<double>? progress,
         CancellationToken ct)
     {
@@ -251,22 +278,18 @@ try {{
             throw new InvalidDataException("Update manifest is missing a valid 64-character SHA-256 checksum.");
 
         using var http = CreateDirectClient(TimeSpan.FromMinutes(10));
-        using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+        using var resp = await CoreHttp.SendWithValidatedRedirectsAsync(http, new Uri(url), ct: ct);
         resp.EnsureSuccessStatusCode();
 
-        var total = resp.Content.Headers.ContentLength ?? fallbackTotalBytes;
-        long readTotal = 0;
-        await using (var src = await resp.Content.ReadAsStreamAsync(ct))
-        await using (var dst = File.Create(destPath))
+        long readTotal;
+        try
         {
-            var buffer = new byte[81920];
-            int read;
-            while ((read = await src.ReadAsync(buffer, ct)) > 0)
-            {
-                await dst.WriteAsync(buffer.AsMemory(0, read), ct);
-                readTotal += read;
-                if (total > 0) progress?.Report(Math.Clamp((double)readTotal / total, 0.0, 1.0));
-            }
+            readTotal = await CoreHttp.CopyToFileBoundedAsync(resp.Content, destPath, maxBytes, fallbackTotalBytes, progress, ct);
+        }
+        catch
+        {
+            try { File.Delete(destPath); } catch { }
+            throw;
         }
 
         await using var fs = File.OpenRead(destPath);
