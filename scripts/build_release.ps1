@@ -59,9 +59,10 @@ function Sign-AndVerifyCanonicalPayload([string]$Payload, [string]$KeyPath) {
 }
 
 if (Test-Path $pub) { Remove-Item $pub -Recurse -Force }
+$asmVer = if ($Version.Split('.').Count -ge 4) { $Version } else { "$Version.0" }
 dotnet publish (Join-Path $root "src\XGate.App\XGate.App.csproj") `
     -c Release -r win-x64 --self-contained true `
-    -p:Version=$Version -p:AssemblyVersion="$Version.0" -p:FileVersion="$Version.0" `
+    -p:Version=$Version -p:AssemblyVersion=$asmVer -p:FileVersion=$asmVer `
     -p:Deterministic=true -p:ContinuousIntegrationBuild=true "-p:PathMap=$root=/src" `
     -p:DebugType=none -p:DebugSymbols=false `
     -o $pub

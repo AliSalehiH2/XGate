@@ -1278,6 +1278,7 @@ public partial class MainWindow : Window
                 try { physAlias = WindowsNetworkCleaner.GetBestPhysicalUplink(TrueVpnEngine.TunInterfaceName).Alias; } catch { }
             }
             var nodes = AllNodes();
+            var preferredNode = _engine.ActiveNode ?? GetSelectedNode();
             var res = await ConnectionTuner.RunAsync(
                 nodes,
                 unsafeTurboMode: wantTurbo,
@@ -1297,7 +1298,8 @@ public partial class MainWindow : Window
                         card.IsTestingPing = false;
                         card.NotifyPingChanged();
                     }
-                }));
+                }),
+                preferredNode: preferredNode);
 
             foreach (var c in _cards) { c.IsTestingPing = false; c.NotifyPingChanged(); }
             var bestSummary = res.BestNode != null
@@ -1305,9 +1307,10 @@ public partial class MainWindow : Window
                 : "No reachable server found";
             var modeLabel = wantTurbo ? "Unsafe Turbo (Kill Switch OFF)" : "Safe Mode (Kill Switch ON)";
 
+            var mtuNote = res.MtuProbeInconclusive ? " (inconclusive — ICMP blocked, safe fallback)" : " (verified unfragmented)";
             var apply = DarkDialog.Show(
                 $"Measured on {res.ProbeTarget}:\n" +
-                $"• Unfragmented Path MTU: {res.PathMtu}\n" +
+                $"• Path MTU: {res.PathMtu}{mtuNote}\n" +
                 $"• Avg RTT / Jitter / Loss: {res.AvgRttMs} ms / {res.JitterMs} ms / {res.PacketLossPct}%\n\n" +
                 $"Recommended Profile ({modeLabel}):\n" +
                 $"• TUN MTU: {res.RecommendedMtu}\n" +

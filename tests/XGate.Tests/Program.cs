@@ -741,6 +741,25 @@ Console.WriteLine("\n=== 9b. Auto-Tune Profile & Tun Bounds ===");
     var (turboMtu, turboBuf, turboBlockQ, turboKs) = ConnectionTuner.RecommendProfile(1500, 80, 0, unsafeTurboMode: true);
     Assert(turboMtu == 1420 && turboBuf == "4MB" && !turboBlockQ && !turboKs,
         "ConnectionTuner turbo mode enables 1420/4MB/QUIC ON/KillSwitch=OFF");
+    Assert(UpdateChecker.IsNewer("1.7.0.1", "1.7.0"),
+        "UpdateChecker recognizes 4-part hotfix 1.7.0.1 as newer than 1.7.0");
+    Assert(!UpdateChecker.IsNewer("1.7.0", "1.7.0.1"),
+        "UpdateChecker rejects downgrade from 1.7.0.1 to 1.7.0");
+    Assert(WindowsNetworkCleaner.FirewallTokenListsEqual("5355, 53, 5353", "53,5353,5355"),
+        "FirewallTokenListsEqual matches port lists regardless of order or whitespace");
+    Assert(!WindowsNetworkCleaner.FirewallTokenListsEqual("53,5353", "53,5353,5355"),
+        "FirewallTokenListsEqual rejects missing port entries");
+    Assert(ConnectionTuner.IsUsableProbeIpv4(IPAddress.Parse("1.1.1.1")),
+        "IsUsableProbeIpv4 accepts valid unicast IPv4");
+    Assert(!ConnectionTuner.IsUsableProbeIpv4(IPAddress.Parse("127.0.0.1")),
+        "IsUsableProbeIpv4 rejects loopback IPv4");
+    Assert(!ConnectionTuner.IsUsableProbeIpv4(IPAddress.Parse("224.0.0.1")),
+        "IsUsableProbeIpv4 rejects multicast IPv4");
+    Assert(!ConnectionTuner.IsUsableProbeIpv4(IPAddress.Parse("0.0.0.0")),
+        "IsUsableProbeIpv4 rejects unspecified IPv4");
+    var sampleTune = new AutoTuneResult(false, 1280, 1280, "2MB", true, true, 0, 0, 100, "1.1.1.1", null, MtuProbeInconclusive: true);
+    Assert(sampleTune.MtuProbeInconclusive,
+        "AutoTuneResult distinguishes inconclusive MTU fallback from measured 1280");
 }
 
 Console.WriteLine("\n=== 10. Live Windows Filtering Platform (Native BFE + Firewall) Integration Tests (Runs When Elevated / CI) ===");

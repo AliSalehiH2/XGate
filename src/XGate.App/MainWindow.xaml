@@ -340,7 +340,7 @@
 
     <Grid x:Name="RootFrameGrid" Background="{StaticResource BgCanvas}">
         <!-- ========================================================================= -->
-        <!-- VIEW A: TRUE ULTRA-COMPACT WINDSCRIBE-STYLE VIEW (348 x 176, NO DRAWER!)  -->
+        <!-- VIEW A: TRUE ULTRA-COMPACT WINDSCRIBE-STYLE VIEW (368 x 178, 206 w/ KS banner) -->
         <!-- ========================================================================= -->
         <Grid x:Name="WindscribeCompactRoot" Visibility="Collapsed" Background="#0B0D12">
             <Grid.RowDefinitions>
@@ -366,7 +366,7 @@
                             <Image Source="pack://application:,,,/Assets/xgate-logo.png" Width="16" Height="16" RenderOptions.BitmapScalingMode="HighQuality" Margin="0,0,6,0"/>
                             <TextBlock Text="XGATE" FontFamily="{StaticResource FontDisplay}" FontSize="12" FontWeight="Bold" VerticalAlignment="Center"/>
                             <Image Source="pack://application:,,,/Assets/iran-flag-lion.png" Width="18" Height="10.5" Margin="6,0,0,0" VerticalAlignment="Center" RenderOptions.BitmapScalingMode="HighQuality"/>
-                            <TextBlock x:Name="CompactVersionText" Text="v1.7.0" FontFamily="{StaticResource FontMono}" FontSize="9" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" Margin="5,1,0,0"/>
+                            <TextBlock x:Name="CompactVersionText" Text="v1.7.0.1" FontFamily="{StaticResource FontMono}" FontSize="9" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" Margin="5,1,0,0"/>
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
                             <Button x:Name="CompactToMiniBtn" Content="Mini" Style="{StaticResource ModeSwitchBtn}" Padding="7,2" Margin="0,0,3,0" Click="EnterMiniModeBtn_Click" ToolTip="Float as Mini Orb Widget"/>
@@ -666,7 +666,7 @@
                                     </StackPanel>
                                     <TextBlock x:Name="CleanNetStatusText" Text="Clean Network Enforced" FontSize="11" Foreground="{StaticResource TextMuted}" Margin="0,4,0,6" TextTrimming="CharacterEllipsis"/>
                                     <Grid Margin="0,0,0,3">
-                                        <TextBlock x:Name="AppVersionText" Text="v1.7.0" FontFamily="{StaticResource FontMono}" FontSize="10" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="AppVersionText" Text="v1.7.0.1" FontFamily="{StaticResource FontMono}" FontSize="10" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
                                         <Button x:Name="CheckUpdatesBtn" Content="Check Updates" Style="{StaticResource GhostBtn}" Padding="7,3" FontSize="10" HorizontalAlignment="Right" Click="CheckUpdatesBtn_Click"/>
                                     </Grid>
                                     <TextBlock x:Name="CoreGeoVersionText" Text="Xray · IR rules" FontFamily="{StaticResource FontMono}" FontSize="9.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,6" TextTrimming="CharacterEllipsis"/>

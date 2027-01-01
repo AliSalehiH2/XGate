@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using System.Text.RegularExpressions;
 
 namespace XGate.Core;
@@ -15,10 +17,12 @@ public sealed record AutoTuneResult(
     int JitterMs,
     int PacketLossPct,
     string ProbeTarget,
-    ServerNode? BestNode);
+    ServerNode? BestNode,
+    bool MtuProbeInconclusive = false);
 
 /// <summary>
-/// Real-world network Auto-Tuner: discovers unfragmented path MTU via ICMP DF probes,
+/// Real-world network Auto-Tuner: discovers unfragmented path MTU via ICMP DF probes
+/// against the selected/active server (with domain-to-IPv4 resolution),
 /// measures RTT/jitter/packet loss, recommends optimal TUN MTU + TCP buffer + QUIC policy
 /// for either Safe Mode or opt-in Unsafe Turbo Mode, and streams per-node latency results live.
 /// </summary>
@@ -40,14 +44,15 @@ public static partial class ConnectionTuner
         string? physicalInterfaceAlias = null,
         Action<string>? onProgress = null,
         Action<ServerNode>? onNodeTested = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        ServerNode? preferredNode = null)
     {
-        string target = PickProbeTarget(nodes);
+        string target = await PickProbeTargetAsync(nodes, preferredNode, ct);
         onProgress?.Invoke($"Discovering Path MTU against {target}…");
-        int pathMtu = await DiscoverPathMtuAsync(target, onProgress, ct);
+        var (pathMtu, mtuInconclusive) = await DiscoverPathMtuAsync(target, onProgress, ct);
 
         onProgress?.Invoke($"Measuring RTT, jitter & packet loss ({target})…");
-        var (avgRtt, jitter, lossPct) = await MeasureQualityAsync(target, count: 4, ct);
+        var (avgRtt, jitter, lossPct) = await MeasureQualityAsync(target, count: 6, ct);
 
         var (recMtu, recBuf, recBlockQuic, recKs) = RecommendProfile(pathMtu, avgRtt, lossPct, unsafeTurboMode);
 
@@ -70,7 +75,8 @@ public static partial class ConnectionTuner
             JitterMs: jitter,
             PacketLossPct: lossPct,
             ProbeTarget: target,
-            BestNode: bestNode);
+            BestNode: bestNode,
+            MtuProbeInconclusive: mtuInconclusive);
     }
 
     public static (int Mtu, string TcpBuffer, bool BlockQuic, bool KillSwitch) RecommendProfile(
@@ -89,7 +95,10 @@ public static partial class ConnectionTuner
         {
             // Safe mode keeps conservative ceiling and prefers stability on lossy links.
             if (packetLossPct >= 25) mtu = 1280;
-            string safeBuf = packetLossPct >= 25 ? "1MB" : (avgRttMs >= 160 && packetLossPct == 0 ? "4MB" : "2MB");
+            string safeBuf;
+            if (packetLossPct >= 25) safeBuf = "1MB";
+            else if (avgRttMs >= 160 && packetLossPct == 0) safeBuf = "4MB";
+            else safeBuf = "2MB";
             return (mtu, safeBuf, BlockQuic: true, KillSwitch: true);
         }
 
@@ -100,32 +109,85 @@ public static partial class ConnectionTuner
         return (mtu, turboBuf, BlockQuic: false, KillSwitch: false);
     }
 
-    private static string PickProbeTarget(IReadOnlyList<ServerNode> nodes)
+    public static bool IsUsableProbeIpv4(IPAddress? ip)
     {
-        var numeric = nodes.FirstOrDefault(n => System.Net.IPAddress.TryParse(n.Host, out var ip) &&
-            ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork);
-        return numeric != null ? numeric.Host : "1.1.1.1";
+        if (ip == null || ip.AddressFamily != AddressFamily.InterNetwork) return false;
+        if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.Broadcast)) return false;
+        var b = ip.GetAddressBytes();
+        if (b[0] == 0 || b[0] >= 224) return false; // unspecified or multicast/reserved
+        return true;
     }
 
-    private static async Task<int> DiscoverPathMtuAsync(string target, Action<string>? onProgress, CancellationToken ct)
+    private static async Task<string> PickProbeTargetAsync(
+        IReadOnlyList<ServerNode> nodes,
+        ServerNode? preferredNode,
+        CancellationToken ct)
     {
+        var ordered = new List<ServerNode>();
+        if (preferredNode != null) ordered.Add(preferredNode);
+        foreach (var n in nodes)
+        {
+            if (preferredNode == null || !string.Equals(n.Id, preferredNode.Id, StringComparison.Ordinal))
+                ordered.Add(n);
+        }
+
+        foreach (var node in ordered)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(node.Host)) continue;
+            if (IPAddress.TryParse(node.Host.Trim(), out var literal) && IsUsableProbeIpv4(literal))
+                return literal.ToString();
+
+            try
+            {
+                using var dnsCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                dnsCts.CancelAfter(TimeSpan.FromSeconds(2.5));
+                var addrs = await Dns.GetHostAddressesAsync(node.Host.Trim(), AddressFamily.InterNetwork, dnsCts.Token);
+                var usable = addrs.FirstOrDefault(IsUsableProbeIpv4);
+                if (usable != null) return usable.ToString();
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                // Try next node or fall back to 1.1.1.1.
+            }
+        }
+        return "1.1.1.1";
+    }
+
+    private static async Task<(int PathMtu, bool Inconclusive)> DiscoverPathMtuAsync(string target, Action<string>? onProgress, CancellationToken ct)
+    {
+        const int attemptsPerMtu = 2;
         foreach (int mtu in CandidatePathMtus)
         {
             ct.ThrowIfCancellationRequested();
             int payload = mtu - 28; // 20B IPv4 + 8B ICMP header
             onProgress?.Invoke($"Testing Path MTU {mtu} ({payload}B DF) on {target}…");
-            var (rc, output) = await RunPingAsync($"-n 1 -w 1100 -f -l {payload} {target}", ct);
-            if (rc == 0 &&
-                !output.Contains("fragmented", StringComparison.OrdinalIgnoreCase) &&
-                !output.Contains("too large", StringComparison.OrdinalIgnoreCase) &&
-                output.Contains("TTL=", StringComparison.OrdinalIgnoreCase))
+            for (int attempt = 1; attempt <= attemptsPerMtu; attempt++)
             {
-                onProgress?.Invoke($"Path MTU {mtu} OK (unfragmented)!");
-                return mtu;
+                ct.ThrowIfCancellationRequested();
+                var (rc, output) = await RunPingAsync($"-n 1 -w 1100 -f -l {payload} {target}", ct);
+                if (rc == 0 &&
+                    !output.Contains("fragmented", StringComparison.OrdinalIgnoreCase) &&
+                    !output.Contains("too large", StringComparison.OrdinalIgnoreCase) &&
+                    output.Contains("TTL=", StringComparison.OrdinalIgnoreCase))
+                {
+                    onProgress?.Invoke($"Path MTU {mtu} OK (unfragmented)!");
+                    return (mtu, false);
+                }
+                // Don't retry if router explicitly returned DF fragmentation needed.
+                if (output.Contains("fragmented", StringComparison.OrdinalIgnoreCase) ||
+                    output.Contains("too large", StringComparison.OrdinalIgnoreCase))
+                {
+                    break;
+                }
             }
         }
-        onProgress?.Invoke("Path MTU fallback: 1280");
-        return 1280;
+        onProgress?.Invoke("Path MTU inconclusive (ICMP blocked or dropped) — using safe fallback 1280");
+        return (1280, true);
     }
 
     private static async Task<(int AvgRttMs, int JitterMs, int LossPct)> MeasureQualityAsync(string target, int count, CancellationToken ct)

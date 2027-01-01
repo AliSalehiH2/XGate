@@ -850,12 +850,29 @@ public static class WindowsNetworkCleaner
             if (!exists)
                 dynRules.Add(ruleObj);
 
-            // Read back enabled state to confirm BFE committed the rule.
+            // Read back and verify all security-relevant properties to confirm BFE committed the exact rule.
             object? verifyObj = dynRules.Item(ruleName);
             try
             {
-                if (verifyObj == null || !(bool)((dynamic)verifyObj).Enabled)
+                if (verifyObj == null)
+                    throw new InvalidOperationException($"Rule '{ruleName}' did not read back after upsert.");
+                dynamic v = verifyObj;
+                if (!(bool)v.Enabled)
                     throw new InvalidOperationException($"Rule '{ruleName}' did not read back as Enabled.");
+                if ((int)v.Direction != NetFwRuleDirOut)
+                    throw new InvalidOperationException($"Rule '{ruleName}' Direction mismatch ({v.Direction}).");
+                if ((int)v.Action != NetFwActionBlock)
+                    throw new InvalidOperationException($"Rule '{ruleName}' Action mismatch ({v.Action}).");
+                if ((int)v.Protocol != protocol)
+                    throw new InvalidOperationException($"Rule '{ruleName}' Protocol mismatch ({v.Protocol}).");
+                if ((int)v.Profiles != NetFwProfile2All)
+                    throw new InvalidOperationException($"Rule '{ruleName}' Profiles mismatch ({v.Profiles}).");
+                if (!string.IsNullOrWhiteSpace(remotePorts) && !FirewallTokenListsEqual(v.RemotePorts as string, remotePorts))
+                    throw new InvalidOperationException($"Rule '{ruleName}' RemotePorts mismatch ('{v.RemotePorts}').");
+                if (!string.IsNullOrWhiteSpace(localAddresses) && !FirewallTokenListsEqual(v.LocalAddresses as string, localAddresses))
+                    throw new InvalidOperationException($"Rule '{ruleName}' LocalAddresses mismatch ('{v.LocalAddresses}').");
+                if (!string.IsNullOrWhiteSpace(remoteAddresses) && !FirewallTokenListsEqual(v.RemoteAddresses as string, remoteAddresses))
+                    throw new InvalidOperationException($"Rule '{ruleName}' RemoteAddresses mismatch ('{v.RemoteAddresses}').");
             }
             finally
             {
@@ -878,6 +895,22 @@ public static class WindowsNetworkCleaner
             if (fwPolicy != null && Marshal.IsComObject(fwPolicy))
                 Marshal.ReleaseComObject(fwPolicy);
         }
+    }
+
+    /// <summary>
+    /// Compares comma-separated Windows Firewall port or address lists order- and whitespace-insensitively.
+    /// </summary>
+    public static bool FirewallTokenListsEqual(string? actual, string? expected)
+    {
+        if (string.IsNullOrWhiteSpace(expected)) return true;
+        if (string.IsNullOrWhiteSpace(actual)) return false;
+        static string[] Normalize(string raw) => raw
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .OrderBy(t => t, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var a = Normalize(actual);
+        var e = Normalize(expected);
+        return a.Length == e.Length && a.Zip(e).All(p => p.First.Equals(p.Second, StringComparison.OrdinalIgnoreCase));
     }
 
     private static bool TryRemoveFirewallRulesCom(string[] exactNames, string[] prefixes, out string? error)
@@ -914,9 +947,47 @@ public static class WindowsNetworkCleaner
                 }
             }
 
+            var failedRemovals = new List<string>();
             foreach (var name in toRemove.Distinct(StringComparer.OrdinalIgnoreCase))
             {
-                try { dynRules.Remove(name); } catch (COMException) { }
+                try
+                {
+                    dynRules.Remove(name);
+                }
+                catch (FileNotFoundException)
+                {
+                    // Already removed.
+                }
+                catch (Exception ex) when (ex is COMException or UnauthorizedAccessException)
+                {
+                    failedRemovals.Add($"{name}: {ex.Message}");
+                }
+            }
+
+            // Re-enumerate to positively verify no targeted rule remains active in Windows Firewall.
+            var remaining = new List<string>();
+            foreach (dynamic rule in (System.Collections.IEnumerable)rulesObj)
+            {
+                try
+                {
+                    string name = rule.Name as string ?? "";
+                    if (exactNames.Any(e => name.Equals(e, StringComparison.OrdinalIgnoreCase)) ||
+                        prefixes.Any(p => name.StartsWith(p, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        remaining.Add(name);
+                    }
+                }
+                finally
+                {
+                    if (rule != null && Marshal.IsComObject(rule))
+                        Marshal.ReleaseComObject(rule);
+                }
+            }
+
+            if (failedRemovals.Count > 0 || remaining.Count > 0)
+            {
+                error = $"Failed removals=[{string.Join("; ", failedRemovals)}], remaining=[{string.Join(", ", remaining.Distinct(StringComparer.OrdinalIgnoreCase))}]";
+                return false;
             }
             return true;
         }

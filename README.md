@@ -25,7 +25,7 @@ True OS-level Windows VPN client built on **Xray-core**, **tun2socks**, and **Wi
 - **Signed In-App Updates & Protected Core/Geo Storage:** In-app updates verify an **offline-held ECDSA P-256 signature** pinned in `XGate.Core` plus SHA-256 over strict HTTPS. Pure data Iran Geo rules (`geoip.dat`/`geosite.dat`) refresh automatically every 7 days into Admin-locked `%ProgramData%\XGate\geo` (SHA-256 + CIDR-bounded), while `xray.exe` and `tun2socks.exe` only update manually when you click **Check Updates**.
 - **Network Doctor:** 15 automated Windows/ISP checks with bilingual (EN/FA) verdict summary, 1-click fixes, and privacy-safe report export (automatically redacts your real IP when disconnected).
 - **Protocols:** `VLESS` (Reality/TLS/`ws`/`httpupgrade`/`grpc`/`xhttp`, Xray 26+ `pcs`/`vcn`), `Shadowsocks` (incl. `2022-blake3-*`), `Trojan`, and `VMess` (warns before connecting to plaintext `security=none` links).
-- **UI:** Matte obsidian interface with a **Windscribe-style Compact default mode** (`420 × 670`) + 1-click **Full Dashboard** toggle, horizontal Iran tricolour bezel, horizontal Lion & Sun flag pip, and GPU-cached counter-rotating Persian Shamsa astrolabe connecting animation (fully off-UI-thread transitions).
+- **UI:** Matte obsidian interface with **3 view modes** — a floating topmost **Mini Orb Widget** (`98 × 98` with hover-only restore buttons), a horizontal **Windscribe-clean Compact mode** (`368 × 178`, `206` tall with KS banner, Sync + server dropdown + inline toggles), and the classic **Full Dashboard** (`1120 × 740`) — featuring **Auto-Tune** (Path MTU, RTT/jitter/loss, Safe vs. Unsafe Turbo recommendation) + **Reset Default**, live streaming pings, reworked **Diagnostics & Auto-Fix** view, horizontal Iran tricolour bezel, horizontal Lion & Sun flag pip, and GPU-cached Persian Shamsa astrolabe halo/connecting animations.
 
 ## Security & Verification
 - **Strict TLS everywhere:** Every HTTP client (`CoreHttp`) enforces standard Windows OS certificate validation across app updates, core updates, geo rules, subscriptions, latency benchmarks, tunnel probes, and diagnostics — zero `RemoteCertificateValidationCallback` bypasses anywhere (enforced by CI). Plain `http://` subscription URLs are blocked by default.
@@ -50,11 +50,12 @@ To build a release installer + delta patch, place runtime assets inside `assets/
 - `geoip.dat` & `geosite.dat` ([Chocolate4U/Iran-v2ray-rules](https://github.com/Chocolate4U/Iran-v2ray-rules/releases))
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_release.ps1 -Version "1.6.0"
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_release.ps1 -Version "1.7.0.1"
 ```
 
 ## Contributors
 - **[@AliSalehiH2](https://github.com/AliSalehiH2)** — Creator & Maintainer
+- **AliReza Tajic** — UI ideas & feedback (especially the Orb & floating Mini widget design)
 
 ## License
 MIT License — see [LICENSE](LICENSE) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for bundled third-party components.
